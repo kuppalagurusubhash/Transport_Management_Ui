@@ -85,6 +85,43 @@ export const ordersApi = {
   create: (data: Partial<Order>) => api.post<Order>('/orders', data),
   updateStatus: (id: string, status: OrderStatus, amountPaid?: number) =>
     api.put<Order>(`/orders/${id}/status`, { status, amountPaid }),
+  getAllocation: (id: string) =>
+    api.get<{
+      success: boolean;
+      orderId: string;
+      orderCode: string;
+      totalPieces: number;
+      totalSqft: number;
+      assignedPieces: number;
+      assignedSqft: number;
+      remainingPieces: number;
+      remainingSqft: number;
+      isFullyAssigned: boolean;
+      isPartiallyAssigned: boolean;
+      requiresMultipleFleets: boolean;
+      fleetCapacityLimitSqft: number;
+      totalFleetCount: number;
+      recommendedFleetCount: number;
+      remainingLines: any[];
+      assignedTrips: any[];
+    }>(`/orders/${id}/allocation`),
+  assignFleets: (
+    id: string,
+    assignments: Array<{
+      lorryId: string;
+      driverId: string;
+      maxSqft?: number;
+      origin?: string;
+      date?: string;
+    }>
+  ) =>
+    api.post<{
+      success: boolean;
+      message: string;
+      order: Order;
+      createdTrips: Trip[];
+      allocation: any;
+    }>(`/orders/${id}/assign-fleets`, { assignments }),
   delete: (id: string, customToken?: string) =>
     api.delete<{ success: boolean; message: string }>(`/orders/${id}`, {
       ...(customToken ? { headers: { Authorization: `Bearer ${customToken}` } } : {})
@@ -391,5 +428,24 @@ export const paymentsApi = {
   updateStatus: (paymentId: string, data: { status?: 'completed' | 'reversed'; notes?: string; reference?: string }) =>
     api.patch<{ success: boolean; message: string; data: PaymentRecord }>(`/payments/${paymentId}`, data)
 };
+
+// ─── Fleet Expenses & OCR Scanning ──────────────────────────────────────────
+export const expensesApi = {
+  scanPaper: (data: { image?: string; text?: string }) =>
+    api.post<{
+      success: boolean;
+      count: number;
+      totalAmount: number;
+      lines: Array<{
+        id: string;
+        label: string;
+        amount: number;
+        category: import('../data/types').ExpenseCategory;
+        paidBy: 'driver' | 'owner';
+        notes?: string;
+      }>;
+    }>('/expenses/scan-paper', data)
+};
+
 
 

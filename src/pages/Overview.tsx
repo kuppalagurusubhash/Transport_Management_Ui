@@ -22,7 +22,11 @@ import {
   ChevronDownIcon,
   MapPinIcon,
   Building2Icon,
-  ShieldCheckIcon
+  ShieldCheckIcon,
+  BanknoteIcon,
+  UserIcon,
+  XIcon,
+  CheckCircle2Icon
 } from 'lucide-react';
 import { dashboardApi, lorriesApi, type OwnerDashboardData, type LorryStatsData } from '../api/index';
 import { formatINR } from '../utils/helpers';
@@ -39,6 +43,7 @@ export function Overview() {
   const [auditingTrip, setAuditingTrip] = useState<Trip | null>(null);
   const [isPeriodOpen, setIsPeriodOpen] = useState(false);
   const [dashboardData, setDashboardData] = useState<OwnerDashboardData | null>(null);
+  const [isDriverCashModalOpen, setIsDriverCashModalOpen] = useState(false);
 
   // Selected vehicle in the fleet carousel & its real-time telemetry
   const [selectedLorry, setSelectedLorry] = useState<ShowcaseFleetItem | null>(null);
@@ -411,6 +416,232 @@ export function Overview() {
   const totalVehicleExpenses = useMemo(() => {
     return vehicleExpensesList.reduce((sum, item) => sum + item.amount, 0);
   }, [vehicleExpensesList]);
+
+  // Advance amount for selected vehicle (Opening advance for current trip, or carried forward advance balance for next trip)
+  const vehicleAdvanceAmount = useMemo(() => {
+    if (!selectedLorry) return 0;
+    const cleanPlate = (selectedLorry.plate || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+    const matchedLorry = lorries.find(
+      (l) => (l.plate || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase() === cleanPlate
+    );
+    const lorryId = matchedLorry?.id || selectedLorry.id;
+
+    // 1. If currently on active trip, show its opening advance
+    if (selectedVehicleActiveTrip && Number(selectedVehicleActiveTrip.driverOpeningBalance) > 0) {
+      return Number(selectedVehicleActiveTrip.driverOpeningBalance);
+    }
+
+    // 2. Otherwise find the latest trip for this lorry or its driver to get the forwarded advance for next trip
+    const lorryTrips = trips.filter(
+      (t) => t.lorryId === lorryId || t.lorryId === selectedLorry.plate || (matchedLorry && t.driverId === matchedLorry.driverId)
+    );
+
+    const sortedTrips = [...lorryTrips].sort(
+      (a, b) => new Date(b.date || b.createdAt || 0).getTime() - new Date(a.date || a.createdAt || 0).getTime()
+    );
+
+    const latestWithAdvance = sortedTrips.find(
+      (t) =>
+        (t.driverClosingBalanceForwarded !== undefined && t.driverClosingBalanceForwarded !== null) ||
+        (t.finalAudit?.driverClosingBalanceForwarded !== undefined && t.finalAudit?.driverClosingBalanceForwarded !== null) ||
+        (t.driverOpeningBalance !== undefined && t.driverOpeningBalance !== null && t.driverOpeningBalance > 0)
+    );
+
+    if (latestWithAdvance) {
+      return (
+        latestWithAdvance.driverClosingBalanceForwarded ??
+        latestWithAdvance.finalAudit?.driverClosingBalanceForwarded ??
+        latestWithAdvance.driverOpeningBalance ??
+        0
+      );
+    }
+
+    return 0;
+  }, [selectedLorry, lorries, trips, selectedVehicleActiveTrip]);
+
+  const selectedLorryId = useMemo(() => {
+    if (!selectedLorry) return null;
+    const cleanPlate = (selectedLorry.plate || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+    const match = lorries.find(
+      (l) => l.id === selectedLorry.id || (l.plate || '').replace(/[^a-zA-Z0-9]/g, '').toLowerCase() === cleanPlate
+    );
+    return match?.id || selectedLorry.id;
+  }, [selectedLorry, lorries]);
+
+  // Total cash taken by owner for this specific selected vehicle across all its trips
+  const vehicleOwnerCashAudit = useMemo(() => {
+    let cashHandedOver = 0;
+    let phonePeReceived = 0;
+
+    vehicleTrips.forEach((t) => {
+      const handed = Number(
+        t.driverCashHandoverToOwner ??
+        t.finalAudit?.driverCashHandedToOwner ??
+        (t.driverSettlementType === 'handed_over' || t.finalAudit?.driverSettlementType === 'handed_over'
+          ? (t.finalAudit?.driverNetInHand ?? t.partyToDriverCash ?? 0)
+          : 0)
+      );
+      cashHandedOver += handed;
+      phonePeReceived += Number(t.partyToOwnerPhonePe || 0);
+    });
+
+    return {
+      cashHandedOver,
+      phonePeReceived,
+      totalOwnerTaken: cashHandedOver + phonePeReceived
+    };
+  }, [vehicleTrips]);
+
+  // Total Advance Pool across all active fleet vehicles
+  const totalFleetAdvancePool = useMemo(() => {
+    let total = 0;
+    activeLorriesList.forEach((l) => {
+      const lTrips = trips.filter((t) => t.lorryId === l.id || t.lorryId === l.plate || (l.driverId && t.driverId === l.driverId));
+      const activeTrip = lTrips.find((t) => t.status === 'in-transit' || t.status === 'loading' || (t.status as string) === 'dispatched');
+      if (activeTrip && Number(activeTrip.driverOpeningBalance) > 0) {
+        total += Number(activeTrip.driverOpeningBalance);
+        return;
+      }
+      const sorted = [...lTrips].sort((a, b) => new Date(b.date || b.createdAt || 0).getTime() - new Date(a.date || a.createdAt || 0).getTime());
+      const latest = sorted[0];
+      const forwarded = latest?.driverClosingBalanceForwarded ?? latest?.finalAudit?.driverClosingBalanceForwarded ?? latest?.driverOpeningBalance ?? 0;
+      total += Number(forwarded) || 0;
+    });
+    return total;
+  }, [activeLorriesList, trips]);
+
+  // Unified driver registry ensuring all drivers in trips & system are captured
+  const allDriverEntries = useMemo(() => {
+    const driverMap = new Map<string, { id: string; name: string; phone?: string; lorryId?: string | null }>();
+
+    (drivers || []).forEach((d) => {
+      driverMap.set(d.id, { id: d.id, name: d.name, phone: d.phone, lorryId: d.lorryId });
+    });
+
+    (trips || []).forEach((t) => {
+      if (t.driverId && !driverMap.has(t.driverId)) {
+        const byName = drivers.find((d) => d.name.toLowerCase() === t.driverId.toLowerCase());
+        if (byName) {
+          driverMap.set(byName.id, { id: byName.id, name: byName.name, phone: byName.phone, lorryId: byName.lorryId });
+        } else {
+          driverMap.set(t.driverId, { id: t.driverId, name: t.driverId, lorryId: t.lorryId });
+        }
+      }
+    });
+
+    return Array.from(driverMap.values());
+  }, [drivers, trips]);
+
+  // Live in-hand cash float calculated for each driver at present
+  const driverCashBreakdown = useMemo(() => {
+    return allDriverEntries.map((d) => {
+      const driverLorry = lorries.find((l) => l.driverId === d.id || l.id === d.lorryId);
+
+      const driverTrips = (trips || []).filter(
+        (t) =>
+          t.driverId === d.id ||
+          t.driverId?.toLowerCase() === d.name.toLowerCase() ||
+          (driverLorry && (t.lorryId === driverLorry.id || t.lorryId === driverLorry.plate))
+      );
+
+      const sorted = [...driverTrips].sort(
+        (a, b) => new Date(b.date || (b as any).createdAt || 0).getTime() - new Date(a.date || (a as any).createdAt || 0).getTime()
+      );
+
+      // Check if driver has an active (ongoing) trip
+      const activeTrip = sorted.find(
+        (t) =>
+          t.status === 'in-transit' ||
+          t.status === 'loading' ||
+          t.status === 'loaded' ||
+          t.status === 'arrived_kerala' ||
+          t.status === 'stone_unloading' ||
+          t.status === 'stone_unloaded' ||
+          t.status === 'return_decision_pending' ||
+          t.status === 'return_sand_loading' ||
+          t.status === 'return_loaded' ||
+          t.status === 'returning' ||
+          t.status === 'arrived_lt_factory' ||
+          t.status === 'sand_unloaded' ||
+          t.status === 'direct_return' ||
+          (t.status as string) === 'dispatched'
+      );
+
+      if (activeTrip) {
+        const opening = Number(activeTrip.driverOpeningBalance || 0);
+        const collected = Number(activeTrip.partyToDriverCash || 0);
+
+        const spentExp = (activeTrip.expenses || []).reduce((sum, e) => {
+          if ((e as any).paidBy === 'driver' || (e as any).paid_by === 'driver') {
+            return sum + (Number(e.amount) || 0);
+          }
+          return sum;
+        }, 0);
+        const spentQuarry = (activeTrip.loadingPartyPayments || []).reduce((sum, lp) => {
+          if (lp.paidBy === 'driver') return sum + (Number(lp.amountPaid) || 0);
+          return sum;
+        }, 0);
+        const spentHamali = (activeTrip.workerPayments || []).reduce((sum, wp: any) => {
+          if (wp.paidBy === 'driver') return sum + (Number(wp.amount) || 0);
+          return sum;
+        }, 0);
+
+        const totalSpent = spentExp + spentQuarry + spentHamali;
+        const netCash = Math.max(0, opening + collected - totalSpent);
+
+        return {
+          id: d.id,
+          name: d.name,
+          phone: d.phone,
+          lorryPlate: driverLorry?.plate || activeTrip.lorryId,
+          lorryId: driverLorry?.id || activeTrip.lorryId,
+          status: 'on_trip' as const,
+          activeTrip,
+          latestTrip: activeTrip,
+          presentCash: netCash,
+          openingAdvance: opening,
+          cashCollected: collected,
+          cashSpent: totalSpent,
+          statusLabel: `On Trip #${activeTrip.code}`
+        };
+      }
+
+      // Driver is not on an active trip (Idle or completed last trip)
+      const latest = sorted[0];
+      const closingForwarded =
+        latest?.driverClosingBalanceForwarded ??
+        latest?.finalAudit?.driverClosingBalanceForwarded ??
+        latest?.driverOpeningBalance ??
+        0;
+
+      const presentCash = Math.max(0, Number(closingForwarded) || 0);
+
+      return {
+        id: d.id,
+        name: d.name,
+        phone: d.phone,
+        lorryPlate: driverLorry?.plate,
+        lorryId: driverLorry?.id,
+        status: 'idle' as const,
+        activeTrip: undefined,
+        latestTrip: latest,
+        presentCash,
+        openingAdvance: presentCash,
+        cashCollected: 0,
+        cashSpent: 0,
+        statusLabel: latest ? `Advance from #${latest.code}` : 'Idle (Ready for Trip)'
+      };
+    });
+  }, [allDriverEntries, lorries, trips]);
+
+  // Total cash currently held by all drivers at present
+  const totalDriversPresentCash = useMemo(() => {
+    return driverCashBreakdown.reduce((sum, item) => sum + item.presentCash, 0);
+  }, [driverCashBreakdown]);
+
+  const driversWithCashCount = useMemo(() => {
+    return driverCashBreakdown.filter((item) => item.presentCash > 0).length;
+  }, [driverCashBreakdown]);
 
   // Donut chart dataset from live fleet data (All Fleet)
   const fleetPieData = useMemo(() => {
@@ -837,11 +1068,10 @@ export function Overview() {
                       setTimePeriod(period);
                       setIsPeriodOpen(false);
                     }}
-                    className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
-                      timePeriod === period
-                        ? 'bg-[#F5B82E]/20 text-[#F5B82E] font-bold border border-[#F5B82E]/30'
-                        : 'text-neutral-300 hover:bg-white/10 hover:text-white'
-                    }`}
+                    className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${timePeriod === period
+                      ? 'bg-[#F5B82E]/20 text-[#F5B82E] font-bold border border-[#F5B82E]/30'
+                      : 'text-neutral-300 hover:bg-white/10 hover:text-white'
+                      }`}
                   >
                     <span>{period}</span>
                     {timePeriod === period && <div className="h-1.5 w-1.5 rounded-full bg-[#F5B82E] shadow-[0_0_8px_#F5B82E]" />}
@@ -853,8 +1083,8 @@ export function Overview() {
         </div>
       </div>
 
-      {/* 2. iPhone Frosted Glass 4 KPI Stat Cards */}
-      <div className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
+      {/* 2. iPhone Frosted Glass 5 KPI Stat Cards (Includes Drivers Cash at Present) */}
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-3 md:grid-cols-3 xl:grid-cols-5">
         {/* Total Revenue */}
         <motion.div
           whileHover={{ y: -2, scale: 1.01 }}
@@ -962,6 +1192,40 @@ export function Overview() {
             </div>
           </div>
         </motion.div>
+
+        {/* Drivers Cash In-Hand (Present Live Float) */}
+        <motion.div
+          whileHover={{ y: -2, scale: 1.01 }}
+          transition={{ duration: 0.2 }}
+          onClick={() => setIsDriverCashModalOpen(true)}
+          className="group relative overflow-hidden rounded-2xl border border-white/[0.12] bg-white/[0.04] p-3 sm:p-3.5 backdrop-blur-2xl backdrop-saturate-180 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.22),0_8px_24px_rgba(0,0,0,0.35)] hover:border-amber-400/50 hover:bg-white/[0.07] transition-all cursor-pointer col-span-2 sm:col-span-1"
+        >
+          {/* Ambient Backlight Glow */}
+          <div className="pointer-events-none absolute -right-6 -top-6 h-24 w-24 rounded-full bg-amber-500/15 blur-2xl transition-all group-hover:bg-amber-500/25" />
+
+          <div className="relative flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl sm:rounded-2xl border border-amber-400/35 bg-amber-500/10 text-amber-400 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.25)] backdrop-blur-xl">
+              <BanknoteIcon className="h-5 w-5 drop-shadow-[0_2px_8px_rgba(245,158,11,0.5)]" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between gap-1">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 truncate">Drivers Cash</p>
+                <span className="inline-flex items-center gap-0.5 rounded-full border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-300 backdrop-blur-md shrink-0 shadow-sm">
+                  Live Float
+                </span>
+              </div>
+              <p className="font-mono text-sm sm:text-base font-black text-amber-300 truncate mt-0.5 tracking-tight drop-shadow-[0_0_12px_rgba(245,158,11,0.2)]">
+                {formatINR(totalDriversPresentCash)}
+              </p>
+              <div className="mt-0.5 flex items-center justify-between text-[9.5px] text-neutral-400">
+                <span className="truncate">{driversWithCashCount} drivers holding</span>
+                <span className="text-amber-400 group-hover:translate-x-0.5 transition-transform font-bold text-[9px] flex items-center gap-0.5">
+                  View <ArrowRightIcon className="h-2.5 w-2.5" />
+                </span>
+              </div>
+            </div>
+          </div>
+        </motion.div>
       </div>
 
       {/* 3. Hero Fleet Showcase: Compact Glassy Fleet Showroom */}
@@ -986,11 +1250,10 @@ export function Overview() {
               <button
                 type="button"
                 onClick={() => setFleetScope('vehicle')}
-                className={`flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-bold transition-all cursor-pointer ${
-                  fleetScope === 'vehicle'
-                    ? 'bg-gradient-to-r from-[#F5B82E] to-amber-500 text-black shadow-sm'
-                    : 'text-neutral-400 hover:text-white'
-                }`}
+                className={`flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-bold transition-all cursor-pointer ${fleetScope === 'vehicle'
+                  ? 'bg-gradient-to-r from-[#F5B82E] to-amber-500 text-black shadow-sm'
+                  : 'text-neutral-400 hover:text-white'
+                  }`}
               >
                 <TruckIcon className="h-3 w-3 shrink-0" />
                 <span className="truncate">{selectedLorry?.plate || 'Vehicle'}</span>
@@ -998,24 +1261,35 @@ export function Overview() {
               <button
                 type="button"
                 onClick={() => setFleetScope('all')}
-                className={`flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-bold transition-all cursor-pointer ${
-                  fleetScope === 'all'
-                    ? 'bg-gradient-to-r from-[#F5B82E] to-amber-500 text-black shadow-sm'
-                    : 'text-neutral-400 hover:text-white'
-                }`}
+                className={`flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-bold transition-all cursor-pointer ${fleetScope === 'all'
+                  ? 'bg-gradient-to-r from-[#F5B82E] to-amber-500 text-black shadow-sm'
+                  : 'text-neutral-400 hover:text-white'
+                  }`}
               >
                 <span>All Fleet ({totalLorriesCount})</span>
               </button>
             </div>
 
-            <Link
-              to="/fleet"
-              title="All Lorries"
-              className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-[11px] font-semibold text-neutral-300 hover:border-[#F5B82E] hover:text-[#F5B82E] transition-all cursor-pointer"
-            >
-              <span className="hidden sm:inline">Fleet</span>
-              <ArrowRightIcon className="h-3 w-3" />
-            </Link>
+            {fleetScope === 'vehicle' && selectedLorry ? (
+              <Link
+                to={`/fleet/${selectedLorryId || selectedLorry.id || selectedLorry.plate}`}
+                title={`Audit cash taken by owner for ${selectedLorry.plate}`}
+                className="flex items-center gap-1.5 rounded-lg border border-[#F5B82E]/35 bg-[#F5B82E]/15 px-2.5 py-1 text-[11px] font-bold text-[#F5B82E] hover:bg-[#F5B82E]/25 transition-all cursor-pointer shadow-sm"
+              >
+                <ShieldCheckIcon className="h-3.5 w-3.5" />
+                <span>Audit Owner Cash ({formatINR(vehicleOwnerCashAudit.totalOwnerTaken)})</span>
+                <ArrowRightIcon className="h-3 w-3" />
+              </Link>
+            ) : (
+              <Link
+                to="/fleet"
+                title="All Lorries"
+                className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-[11px] font-semibold text-neutral-300 hover:border-[#F5B82E] hover:text-[#F5B82E] transition-all cursor-pointer"
+              >
+                <span className="hidden sm:inline">Fleet</span>
+                <ArrowRightIcon className="h-3 w-3" />
+              </Link>
+            )}
           </div>
         </div>
 
@@ -1100,20 +1374,25 @@ export function Overview() {
               </div>
             </div>
 
-            {/* 5. Vehicle Fuel Usage */}
-            <div className="group relative overflow-hidden rounded-2xl border border-white/[0.12] bg-white/[0.04] p-3 backdrop-blur-2xl backdrop-saturate-180 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.2),0_8px_24px_rgba(0,0,0,0.3)] hover:border-amber-400/30 transition-all">
+            {/* 5. Next Trip Advance (Replaces Fuel in Fleet Statistics) */}
+            <div
+              onClick={() => setIsDriverCashModalOpen(true)}
+              className="group relative overflow-hidden rounded-2xl border border-white/[0.12] bg-white/[0.04] p-3 backdrop-blur-2xl backdrop-saturate-180 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.2),0_8px_24px_rgba(0,0,0,0.3)] hover:border-emerald-400/35 transition-all cursor-pointer"
+              title="Click to view all drivers in-hand cash float"
+            >
               <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl sm:rounded-2xl border border-amber-400/30 bg-amber-500/15 text-amber-400 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.2)] backdrop-blur-xl">
-                  <FuelIcon className="h-4 w-4 drop-shadow-[0_2px_6px_rgba(245,158,11,0.4)]" />
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl sm:rounded-2xl border border-emerald-400/30 bg-emerald-500/15 text-emerald-400 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.2)] backdrop-blur-xl">
+                  <WalletIcon className="h-4 w-4 drop-shadow-[0_2px_6px_rgba(16,185,129,0.4)]" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-[10px] text-neutral-400 font-bold uppercase tracking-wider truncate">Fuel</p>
-                  <p className="font-mono text-xs sm:text-sm font-black text-white truncate">
-                    {vehicleFuelLiters > 0
-                      ? `${vehicleFuelLiters.toLocaleString('en-IN')} L`
-                      : vehicleFuelAmount > 0
-                        ? `₹${vehicleFuelAmount.toLocaleString('en-IN')}`
-                        : '0 L'}
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-[10px] text-neutral-400 font-bold uppercase tracking-wider truncate" title="Advance amount available before/for next trip">
+                      Next Trip Advance
+                    </p>
+                    <span className="text-[9px] font-bold text-emerald-400">View Float →</span>
+                  </div>
+                  <p className="font-mono text-xs sm:text-sm font-black text-emerald-300 truncate">
+                    {formatINR(vehicleAdvanceAmount)}
                   </p>
                 </div>
               </div>
@@ -1202,20 +1481,25 @@ export function Overview() {
               </div>
             </div>
 
-            {/* 5. Total Fuel Usage */}
-            <div className="group relative overflow-hidden rounded-2xl border border-white/[0.12] bg-white/[0.04] p-3 backdrop-blur-2xl backdrop-saturate-180 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.2),0_8px_24px_rgba(0,0,0,0.3)] hover:border-amber-400/30 transition-all">
+            {/* 5. Total Trip Advance Pool (Replaces Fuel in Fleet Statistics) */}
+            <div
+              onClick={() => setIsDriverCashModalOpen(true)}
+              className="group relative overflow-hidden rounded-2xl border border-white/[0.12] bg-white/[0.04] p-3 backdrop-blur-2xl backdrop-saturate-180 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.2),0_8px_24px_rgba(0,0,0,0.3)] hover:border-emerald-400/35 transition-all cursor-pointer"
+              title="Click to view all drivers in-hand cash float"
+            >
               <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl sm:rounded-2xl border border-amber-400/30 bg-amber-500/15 text-amber-400 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.2)] backdrop-blur-xl">
-                  <FuelIcon className="h-4 w-4 drop-shadow-[0_2px_6px_rgba(245,158,11,0.4)]" />
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl sm:rounded-2xl border border-emerald-400/30 bg-emerald-500/15 text-emerald-400 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.2)] backdrop-blur-xl">
+                  <WalletIcon className="h-4 w-4 drop-shadow-[0_2px_6px_rgba(16,185,129,0.4)]" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-[10px] text-neutral-400 font-bold uppercase tracking-wider truncate">Fuel</p>
-                  <p className="font-mono text-xs sm:text-sm font-black text-white truncate">
-                    {fuelMetrics.liters > 0
-                      ? `${fuelMetrics.liters.toLocaleString('en-IN')} L`
-                      : fuelMetrics.amount > 0
-                        ? `₹${fuelMetrics.amount.toLocaleString('en-IN')}`
-                        : '0 L'}
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-[10px] text-neutral-400 font-bold uppercase tracking-wider truncate" title="Total advance balance carried forward across all fleet vehicles">
+                      Trip Advance Pool
+                    </p>
+                    <span className="text-[9px] font-bold text-emerald-400">View Float →</span>
+                  </div>
+                  <p className="font-mono text-xs sm:text-sm font-black text-emerald-300 truncate">
+                    {formatINR(totalFleetAdvancePool)}
                   </p>
                 </div>
               </div>
@@ -1589,6 +1873,149 @@ export function Overview() {
           onClose={() => setAuditingTrip(null)}
           onSuccess={fetchDashboard}
         />
+      )}
+
+      {/* All Drivers In-Hand Cash Float Modal */}
+      {isDriverCashModalOpen && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-md p-3 sm:p-5"
+          onClick={() => setIsDriverCashModalOpen(false)}
+        >
+          <div
+            className="relative flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl sm:rounded-3xl border border-amber-400/35 bg-gradient-to-b from-[#0E141D] via-[#0A0F16] to-[#070A0F] shadow-[0_25px_90px_rgba(0,0,0,0.95)] text-white"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Ambient Gold/Amber Highlight Line */}
+            <div className="absolute inset-x-12 top-0 h-[1.5px] bg-gradient-to-r from-transparent via-amber-400 to-transparent pointer-events-none" />
+
+            {/* Modal Header */}
+            <div className="shrink-0 border-b border-white/10 bg-[#0B1018]/90 px-4 py-3.5 sm:px-6 sm:py-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-400 shadow-inner">
+                    <BanknoteIcon className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h2 className="text-sm sm:text-base font-black tracking-tight text-white truncate">
+                        Drivers Cash at Present
+                      </h2>
+                      <span className="rounded-md bg-amber-500/20 border border-amber-400/35 px-2 py-0.5 font-mono text-xs font-bold text-amber-300">
+                        {formatINR(totalDriversPresentCash)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-neutral-400 truncate mt-0.5">
+                      Live in-hand cash, trip advances, and balance carried forward across all drivers
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setIsDriverCashModalOpen(false)}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-neutral-400 hover:border-white/25 hover:bg-white/10 hover:text-white transition-all cursor-pointer"
+                  aria-label="Close modal"
+                >
+                  <XIcon className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Summary Stats Row */}
+              <div className="mt-3.5 grid grid-cols-3 gap-2 rounded-xl border border-white/[0.08] bg-black/40 p-2 text-xs">
+                <div className="px-2 py-0.5">
+                  <span className="text-[9.5px] uppercase font-bold text-neutral-400 block">Total Drivers</span>
+                  <span className="font-mono font-bold text-white mt-0.5 block">{driverCashBreakdown.length}</span>
+                </div>
+                <div className="px-2 py-0.5 border-l border-white/5">
+                  <span className="text-[9.5px] uppercase font-bold text-neutral-400 block">Holding Cash</span>
+                  <span className="font-mono font-bold text-amber-400 mt-0.5 block">{driversWithCashCount} drivers</span>
+                </div>
+                <div className="px-2 py-0.5 border-l border-white/5">
+                  <span className="text-[9.5px] uppercase font-bold text-neutral-400 block">Total Float</span>
+                  <span className="font-mono font-black text-amber-300 mt-0.5 block">{formatINR(totalDriversPresentCash)}</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Drivers List (Scrollable) */}
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-2.5">
+              {driverCashBreakdown.length === 0 ? (
+                <div className="py-8 text-center text-xs text-neutral-400">
+                  No drivers registered in the system yet.
+                </div>
+              ) : (
+                driverCashBreakdown.map((d) => (
+                  <div
+                    key={d.id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-white/[0.08] bg-white/[0.025] hover:bg-white/[0.05] hover:border-amber-400/30 p-3.5 transition-all"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/[0.05] border border-white/10 text-neutral-300">
+                        <UserIcon className="h-5 w-5 text-amber-400" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs sm:text-sm font-bold text-white">{d.name}</span>
+                          {d.lorryPlate && (
+                            <span className="rounded-md bg-white/[0.07] px-1.5 py-0.5 font-mono text-[10px] text-neutral-300 border border-white/10">
+                              {d.lorryPlate}
+                            </span>
+                          )}
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[9.5px] font-bold ${
+                              d.status === 'on_trip'
+                                ? 'bg-blue-500/15 text-blue-400 border border-blue-500/25'
+                                : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/25'
+                            }`}
+                          >
+                            {d.statusLabel}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center gap-3 text-[10.5px] text-neutral-400 flex-wrap">
+                          {d.phone && <span>📞 {d.phone}</span>}
+                          {d.status === 'on_trip' && (
+                            <span className="text-neutral-500">
+                              Adv: {formatINR(d.openingAdvance)} | Coll: {formatINR(d.cashCollected)} | Spent: {formatINR(d.cashSpent)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center border-t sm:border-t-0 border-white/5 pt-2 sm:pt-0 shrink-0">
+                      <span className="text-[10px] text-neutral-400 uppercase font-bold sm:hidden">Present Cash:</span>
+                      <span className="font-mono text-sm sm:text-base font-black text-amber-300">
+                        {formatINR(d.presentCash)}
+                      </span>
+                      <span className="text-[9.5px] text-neutral-500">
+                        {d.status === 'on_trip' ? 'In-Trip Live Balance' : 'Carry Forward Advance'}
+                      </span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="shrink-0 border-t border-white/10 bg-[#0B1018]/90 px-4 py-3 sm:px-6 flex items-center justify-between">
+              <Link
+                to="/drivers"
+                className="text-xs font-semibold text-amber-400 hover:underline flex items-center gap-1"
+                onClick={() => setIsDriverCashModalOpen(false)}
+              >
+                <span>Manage Drivers</span>
+                <ArrowRightIcon className="h-3 w-3" />
+              </Link>
+              <button
+                type="button"
+                onClick={() => setIsDriverCashModalOpen(false)}
+                className="rounded-xl border border-white/15 bg-white/[0.08] px-4 py-1.5 text-xs font-bold text-white hover:bg-white/[0.14] transition-all cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

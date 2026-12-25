@@ -21,7 +21,7 @@ interface FleetShowcaseCarouselProps {
 }
 
 export function FleetShowcaseCarousel({ onSelectLorry }: FleetShowcaseCarouselProps) {
-  const { lorries, drivers, trips, unloadingParties, loadingParties } = useOrders();
+  const { lorries, drivers, trips, orders, unloadingParties, loadingParties } = useOrders();
   const [activeIndex, setActiveIndex] = useState<number>(0);
   const [isHovered, setIsHovered] = useState<boolean>(false);
   const [touchStart, setTouchStart] = useState<number | null>(null);
@@ -53,7 +53,10 @@ export function FleetShowcaseCarousel({ onSelectLorry }: FleetShowcaseCarouselPr
           statusColor = '#f59e0b';
         }
 
-        const route = buyer
+        const isMultiDrop = !!activeTrip?.isConsolidated || (activeTrip?.dropStops && activeTrip.dropStops.length > 1);
+        const route = isMultiDrop && activeTrip?.dropStops
+          ? `Kadapa → Multi-Drop (${activeTrip.dropStops.map(s => s.district).join(' & ')})`
+          : buyer
           ? `Kadapa → ${buyer.district || buyer.name}`
           : (l.location || 'Depot — Ramapuram');
 
@@ -121,6 +124,28 @@ export function FleetShowcaseCarousel({ onSelectLorry }: FleetShowcaseCarouselPr
     const firstLine = activeVehicleTrip.stoneLines?.[0];
     const quarry = loadingParties.find((lp) => lp.id === firstLine?.loadingPartyId);
 
+    const isConsolidated = !!activeVehicleTrip.isConsolidated || (activeVehicleTrip.dropStops && activeVehicleTrip.dropStops.length > 1) || (activeVehicleTrip.orderIds && activeVehicleTrip.orderIds.length > 1);
+
+    // Multi-drop orders details
+    const dropDetails = (activeVehicleTrip.dropStops && activeVehicleTrip.dropStops.length > 0)
+      ? activeVehicleTrip.dropStops.map((s) => `${s.buyerName || s.district} (${s.sqft.toLocaleString('en-IN')} sqft)`)
+      : (activeVehicleTrip.orderIds && activeVehicleTrip.orderIds.length > 0)
+      ? activeVehicleTrip.orderIds.map((oid) => {
+          const ord = orders.find((o) => o.id === oid);
+          const up = ord ? unloadingParties.find((p) => p.id === ord.unloadingPartyId) : null;
+          const sq = ord ? ord.lines.reduce((s, l) => s + (l.sqft || (l.sqftPerPiece || 4) * l.pieces), 0) : 0;
+          return `${up?.name || ord?.district || 'Buyer'} (${sq.toLocaleString('en-IN')} sqft)`;
+        })
+      : null;
+
+    const cargoDescription = dropDetails && dropDetails.length > 1
+      ? dropDetails.join(' + ')
+      : activeVehicleTrip.stoneLines && activeVehicleTrip.stoneLines.length > 0
+      ? `${activeVehicleTrip.stoneLines[0].size} (${activeVehicleTrip.stoneLines[0].pieces}p)${activeVehicleTrip.stoneLines.length > 1 ? ` +${activeVehicleTrip.stoneLines.length - 1} lines` : ''}`
+      : 'Ready for loading';
+
+    const orderCount = activeVehicleTrip.dropStops?.length || activeVehicleTrip.orderIds?.length || 1;
+
     const totalPieces = (activeVehicleTrip.stoneLines || []).reduce(
       (sum, l) => sum + (Number(l.pieces) || 0),
       0
@@ -165,16 +190,21 @@ export function FleetShowcaseCarousel({ onSelectLorry }: FleetShowcaseCarouselPr
       statusLabel,
       statusColor,
       origin: quarry?.name || quarry?.location || activeVehicleTrip.origin || 'Ramapuram Quarry',
-      destination: buyer?.name
+      destination: isConsolidated && dropDetails
+        ? `Multi-Drop: ${dropDetails.join(' + ')}`
+        : buyer?.name
         ? `${buyer.name} (${buyer.district || 'Kerala'})`
         : (activeVehicleTrip.unloadingPartyId || 'Palakkad Yard'),
+      isConsolidated,
+      orderCount,
+      cargoDescription,
       totalPieces,
       totalSqft,
       stoneLines: activeVehicleTrip.stoneLines || [],
       hamali,
       fuelExpense
     };
-  }, [activeVehicleTrip, unloadingParties, loadingParties]);
+  }, [activeVehicleTrip, orders, unloadingParties, loadingParties]);
 
   const selectIndex = useCallback(
     (idx: number) => {
@@ -434,20 +464,24 @@ export function FleetShowcaseCarousel({ onSelectLorry }: FleetShowcaseCarouselPr
                 <div className="relative overflow-hidden rounded-xl border border-white/[0.09] bg-gradient-to-br from-white/[0.07] via-white/[0.025] to-transparent p-2.5 sm:p-3 backdrop-blur-2xl shadow-[inset_0_1px_0_0_rgba(255,255,255,0.14),0_6px_20px_rgba(0,0,0,0.4)] hover:border-cyan-400/35 transition-all min-w-0">
                   <div className="flex items-center justify-between gap-1.5 mb-1">
                     <span className="text-[10px] uppercase tracking-wider font-bold text-neutral-400 truncate">
-                      Stone Cargo
+                      Stone Cargo {loadSummary?.isConsolidated && <span className="text-emerald-400 font-bold ml-1">(Consolidated)</span>}
                     </span>
                     <BoxIcon className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
                   </div>
-                  {loadSummary && loadSummary.stoneLines.length > 0 ? (
+                  {loadSummary && (loadSummary.stoneLines.length > 0 || loadSummary.totalSqft > 0) ? (
                     <>
                       <p className="font-mono text-xs font-black text-emerald-400 truncate">
                         {loadSummary.totalSqft > 0
                           ? `${loadSummary.totalSqft.toLocaleString('en-IN')} sqft`
                           : `${loadSummary.totalPieces} pcs`}
+                        {loadSummary.orderCount > 1 && (
+                          <span className="text-[10px] text-gold font-normal ml-1">
+                            ({loadSummary.orderCount} Orders)
+                          </span>
+                        )}
                       </p>
-                      <p className="mt-1 text-[10.5px] text-neutral-300 truncate">
-                        {loadSummary.stoneLines[0].size} ({loadSummary.stoneLines[0].pieces}p)
-                        {loadSummary.stoneLines.length > 1 ? ` +${loadSummary.stoneLines.length - 1}` : ''}
+                      <p className="mt-1 text-[10.5px] text-neutral-300 truncate" title={loadSummary.cargoDescription}>
+                        {loadSummary.cargoDescription}
                       </p>
                     </>
                   ) : (

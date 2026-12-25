@@ -85,6 +85,9 @@ export interface StoneLine {
   sqftPerPiece: number; // 2x2 => 4
   pieces: number; // 40
   ratePerSqft: number; // 19
+  orderId?: string;
+  orderCode?: string;
+  unloadingPartyId?: string;
 }
 
 export interface WorkerPayment {
@@ -320,6 +323,20 @@ export interface Order {
   amountPaid: number;
   source?: 'online' | 'manual';
   notes?: string;
+
+  // Split-Fleet Multi-Trip Delivery Tracking (Orders > 5000 sqft)
+  tripId?: string;
+  tripIds?: string[];
+  lorryPlate?: string;
+  driverId?: string;
+  totalSqft?: number;
+  totalPieces?: number;
+  assignedSqft?: number;
+  remainingSqft?: number;
+  assignedPieces?: number;
+  remainingPieces?: number;
+  requiresMultipleFleets?: boolean;
+  recommendedFleetCount?: number;
 }
 
 

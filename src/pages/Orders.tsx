@@ -35,6 +35,44 @@ export const getCorridorForDistrict = (district: string): string => {
   return district;
 };
 
+export const getOrderTotalSqft = (order: Order): number => {
+  return order.lines.reduce((sum, line) => sum + (line.sqft || (line.sqftPerPiece || 4) * line.pieces), 0);
+};
+
+export const getOrderLoadedSqft = (order: Order, trips: Trip[]): number => {
+  const totalOrdSqft = getOrderTotalSqft(order);
+  const ordTrips = trips.filter((t) => t.orderId === order.id || (t.orderIds && t.orderIds.includes(order.id)));
+  if (ordTrips.length === 0) return 0;
+
+  // Calculate sqft loaded per trip, strictly capped at 5,000 sqft per trip/lorry
+  let loaded = 0;
+  for (const t of ordTrips) {
+    let tripSqft = 0;
+    if (t.isConsolidated && t.dropStops) {
+      const stop = t.dropStops.find(s => s.orderId === order.id);
+      tripSqft = stop?.sqft || 0;
+    } else if (t.stoneLines && t.stoneLines.length > 0) {
+      const orderLines = t.orderId === order.id ? t.stoneLines : t.stoneLines.filter((l: any) => l.orderId === order.id);
+      tripSqft = orderLines.reduce((s: number, l: any) => s + (l.sqftPerPiece || 4) * l.pieces, 0);
+    }
+    // If trip was assigned but stone lines not yet recorded, it has reserved up to 5,000 sqft of the order
+    if (tripSqft === 0) {
+      const unassignedRemaining = Math.max(0, totalOrdSqft - loaded);
+      tripSqft = Math.min(5000, unassignedRemaining);
+    }
+    // Fleet physical vehicle limit: strictly capped at 5000 sqft per lorry trip
+    loaded += Math.min(5000, tripSqft);
+  }
+
+  return Math.min(totalOrdSqft, loaded);
+};
+
+export const getOrderRemainingSqft = (order: Order, trips: Trip[]): number => {
+  const total = getOrderTotalSqft(order);
+  const loaded = getOrderLoadedSqft(order, trips);
+  return Math.max(0, total - loaded);
+};
+
 const statusFlow: OrderStatus[] = [
   'placed',
   'confirmed',
@@ -57,11 +95,26 @@ const filters: Array<{
 
 export function Orders() {
   const navigate = useNavigate();
-  const { orders, setOrderStatus, assignOrderToLorry, mergeOrdersToFleet, lorries, drivers, unloadingParties, trips, deleteOrder } = useOrders();
+  const { orders, setOrderStatus, assignOrderToLorry, assignFleetsToOrder, mergeOrdersToFleet, lorries, drivers, unloadingParties, trips, deleteOrder } = useOrders();
   const [filter, setFilter] = useState<'all' | OrderStatus>('all');
   const [isCreateOrderOpen, setIsCreateOrderOpen] = useState(false);
   const [orderToDelete, setOrderToDelete] = useState<Order | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+
+  // Multi-Fleet Split Assignment State (Orders > 5000 sqft)
+  const [splitModalOrder, setSplitModalOrder] = useState<Order | null>(null);
+  const [splitAssignments, setSplitAssignments] = useState<
+    Array<{
+      key: string;
+      fleetNumber?: number;
+      lorryId: string;
+      driverId: string;
+      allocatedSqft: number;
+    }>
+  >([]);
+  const [isAssigningSplit, setIsAssigningSplit] = useState(false);
+  const [splitError, setSplitError] = useState('');
+  const [splitSuccess, setSplitSuccess] = useState<string | null>(null);
 
   // Consolidation / Load Merge State
   const [isMergeModalOpen, setIsMergeModalOpen] = useState(false);
@@ -72,15 +125,16 @@ export function Orders() {
   const [mergeError, setMergeError] = useState('');
   const [mergeSuccess, setMergeSuccess] = useState<string | null>(null);
 
-  // Unassigned / Pending Fleet Assignment Orders
+  // Orders with pending / remaining load to be assigned to a fleet
   const pendingOrders = React.useMemo(() => {
     return orders.filter((o) => {
-      const orderTrips = trips.filter((t) => t.orderId === o.id || (t.orderIds && t.orderIds.includes(o.id)));
-      return (o.status === 'placed' || o.status === 'confirmed') && orderTrips.length === 0;
+      if (o.status === 'delivered' || o.status === 'paid') return false;
+      const remSqft = getOrderRemainingSqft(o, trips);
+      return remSqft > 0;
     });
   }, [orders, trips]);
 
-  // Group pending orders by Corridor / Nearby City
+  // Group pending orders by Corridor / Nearby City using their actual remaining load
   const mergeableGroups = React.useMemo(() => {
     const groups: Record<string, typeof orders> = {};
     pendingOrders.forEach((ord) => {
@@ -94,10 +148,10 @@ export function Orders() {
       .map(([corridor, ords]) => ({
         corridor,
         orders: ords,
-        totalSqft: ords.reduce((sum, o) => sum + orderSqft(o), 0),
+        totalSqft: ords.reduce((sum, o) => sum + getOrderRemainingSqft(o, trips), 0),
         totalValue: ords.reduce((sum, o) => sum + orderTotal(o), 0)
       }));
-  }, [pendingOrders]);
+  }, [pendingOrders, trips]);
 
   const openMergeModal = (preselectedIds?: string[]) => {
     setMergeError('');
@@ -155,6 +209,118 @@ export function Orders() {
       setMergeError(err.message || 'Failed to merge orders to fleet');
     } finally {
       setIsMerging(false);
+    }
+  };
+
+  const openSplitFleetModal = (order: Order) => {
+    setSplitError('');
+    setSplitSuccess(null);
+    setSplitModalOrder(order);
+
+    const ordSqft = getOrderTotalSqft(order);
+    const orderTrips = trips.filter((t) => t.orderId === order.id || (t.orderIds && t.orderIds.includes(order.id)));
+    const assignedFleetsCount = orderTrips.length;
+
+    const loadedSqft = getOrderLoadedSqft(order, trips);
+    const remSqft = Math.max(0, ordSqft - loadedSqft);
+    const countNeeded = Math.max(1, Math.ceil((remSqft > 0 ? remSqft : Math.min(5000, ordSqft)) / 5000));
+
+    const activeLorries = lorries.filter((l) => l.status !== 'sold');
+    
+    // Identify which lorries are CURRENTLY active on an uncompleted trip
+    const busyLorryIds = new Set(
+      trips
+        .filter((t) => (t.status === 'loading' || t.status === 'loaded' || t.status === 'in-transit' || t.status === 'arrived_kerala' || t.status === 'return_sand_loading' || t.status === 'returning'))
+        .map((t) => t.lorryId)
+    );
+
+    // Prior fleet lorry: if this order had Fleet #1 and it completed its trip (or returned to base / is idle), it is free for Round 2!
+    const priorCompletedLorries = orderTrips
+      .filter((t) => t.status === 'completed' || t.status === 'returned_to_base' || t.status === 'delivered' || t.status === 'paid' || !busyLorryIds.has(t.lorryId))
+      .map((t) => lorries.find((l) => l.id === t.lorryId || l.plate === t.lorryId))
+      .filter(Boolean) as Lorry[];
+
+    const availableLorries = activeLorries.filter((l) => !busyLorryIds.has(l.id) && !busyLorryIds.has(l.plate));
+
+    // Prioritize Fleet #1's completed lorry at the very top of candidate list for Round 2!
+    const candidateLorries = [
+      ...priorCompletedLorries.filter((pl) => availableLorries.some((al) => al.id === pl.id)),
+      ...availableLorries.filter((al) => !priorCompletedLorries.some((pl) => pl.id === al.id))
+    ];
+    const pool = candidateLorries.length > 0 ? candidateLorries : (availableLorries.length > 0 ? availableLorries : activeLorries);
+
+    const initialAssignments: typeof splitAssignments = [];
+    let unallocated = remSqft > 0 ? remSqft : Math.min(5000, ordSqft);
+
+    for (let i = 0; i < countNeeded; i++) {
+      const fleetNumber = assignedFleetsCount + i + 1;
+      const chosenLorry = pool.find(l => !initialAssignments.some(a => a.lorryId === l.id)) || pool[i % pool.length] || pool[0];
+      const matchedDriver = drivers.find((d) => d.id === chosenLorry?.driverId || d.lorryId === chosenLorry?.id) || drivers[i % drivers.length];
+      const alloc = Math.min(5000, unallocated);
+      unallocated = Math.max(0, unallocated - alloc);
+
+      initialAssignments.push({
+        key: `asg-${fleetNumber}`,
+        fleetNumber,
+        lorryId: chosenLorry?.id || '',
+        driverId: matchedDriver?.id || '',
+        allocatedSqft: alloc > 0 ? alloc : Math.min(5000, remSqft || 5000)
+      });
+    }
+
+    setSplitAssignments(initialAssignments);
+  };
+
+  const handleUpdateSplitAssignment = (index: number, patch: Partial<(typeof splitAssignments)[0]>) => {
+    setSplitAssignments((prev) => {
+      const updated = [...prev];
+      updated[index] = { ...updated[index], ...patch };
+      if (patch.lorryId) {
+        const lorry = lorries.find((l) => l.id === patch.lorryId);
+        if (lorry && lorry.driverId) {
+          updated[index].driverId = lorry.driverId;
+        } else {
+          const matchedDriver = drivers.find((d) => d.lorryId === patch.lorryId || d.id === lorry?.driverId);
+          if (matchedDriver) {
+            updated[index].driverId = matchedDriver.id;
+          }
+        }
+      }
+      return updated;
+    });
+  };
+
+  const handleConfirmSplitAssignment = async () => {
+    if (!splitModalOrder) return;
+    for (let i = 0; i < splitAssignments.length; i++) {
+      if (!splitAssignments[i].lorryId || !splitAssignments[i].driverId) {
+        setSplitError(`Please select a valid lorry and driver for Fleet #${i + 1}`);
+        return;
+      }
+    }
+
+    try {
+      setIsAssigningSplit(true);
+      setSplitError('');
+      const assignmentsPayload = splitAssignments.map((asg) => ({
+        lorryId: asg.lorryId,
+        driverId: asg.driverId,
+        maxSqft: asg.allocatedSqft
+      }));
+
+      await assignFleetsToOrder(splitModalOrder.id, assignmentsPayload);
+      setSplitSuccess(`Successfully assigned ${splitAssignments.length} fleets to order #${splitModalOrder.code}!`);
+      setTimeout(() => {
+        const firstLorry = splitAssignments[0]?.lorryId;
+        setSplitModalOrder(null);
+        if (firstLorry) {
+          navigate(`/loading?lorryId=${firstLorry}`);
+        }
+      }, 1500);
+    } catch (err: any) {
+      setSplitError(err.message || 'Failed to assign fleets');
+    } finally {
+      setIsAssigningSplit(false);
     }
   };
 
@@ -449,16 +615,20 @@ export function Orders() {
 
             const orderTrips = trips.filter((t) => t.orderId === order.id || (t.orderIds && t.orderIds.includes(order.id)));
             const totalOrderedPieces = order.lines.reduce((sum, line) => sum + line.pieces, 0);
-            const totalOrderedSqft = order.lines.reduce((sum, line) => sum + orderLineTotalSqft(line), 0);
+            const totalOrderedSqft = getOrderTotalSqft(order);
+            
+            // Physical capacity rule: each fleet vehicle holds up to 5,000 sqft maximum
+            const requiredFleets = Math.max(1, Math.ceil(totalOrderedSqft / 5000));
+            const totalLoadedSqft = getOrderLoadedSqft(order, trips);
+            const remainingSqft = getOrderRemainingSqft(order, trips);
             
             const totalLoadedPieces = orderTrips.reduce((sum, t) => {
               return sum + t.stoneLines.reduce((s, line) => s + line.pieces, 0);
             }, 0);
-            const totalLoadedSqft = orderTrips.reduce((sum, t) => {
-              return sum + t.stoneLines.reduce((s, line) => s + line.sqftPerPiece * line.pieces, 0);
-            }, 0);
 
-            const hasRemaining = totalLoadedPieces < totalOrderedPieces;
+            // An order has remaining if sqft is remaining or if it requires more fleets than currently assigned
+            const needsAnotherFleet = (totalOrderedSqft > 5000 && orderTrips.length < requiredFleets) || (remainingSqft > 0 && totalOrderedSqft > 5000);
+            const hasRemaining = needsAnotherFleet || remainingSqft > 0 || totalLoadedPieces < totalOrderedPieces;
             const loadedPercentage = totalOrderedSqft > 0 ? Math.min(100, Math.round((totalLoadedSqft / totalOrderedSqft) * 100)) : 0;
 
             const isExpanded = !!expandedOrderIds[order.id];
@@ -482,12 +652,34 @@ export function Orders() {
                         {order.code}
                       </span>
                       <OrderStatusBadge status={order.status} />
+                      {totalOrderedSqft > 5000 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openSplitFleetModal(order);
+                          }}
+                          className={`text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded flex items-center gap-1 shadow-sm transition-all hover:scale-105 cursor-pointer ${
+                            orderTrips.length < requiredFleets
+                              ? 'bg-amber-500/20 border border-amber-500/50 text-gold hover:bg-amber-500/30'
+                              : 'bg-emerald-500/10 border border-emerald-500/30 text-emerald-400'
+                          }`}
+                          title="Click to manage fleet split assignment"
+                        >
+                          <TruckIcon className="h-3 w-3" />
+                          <span>
+                            {orderTrips.length < requiredFleets
+                              ? `Multi-Fleet (${orderTrips.length}/${requiredFleets} Fleets Assigned · ${remainingSqft.toLocaleString('en-IN')} sqft rem.)`
+                              : `Multi-Fleet (${requiredFleets} Fleets Assigned)`}
+                          </span>
+                        </button>
+                      )}
                       {orderTrips.some((t) => t.isConsolidated) && (
                         <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
                           Consolidated Load
                         </span>
                       )}
-                      {order.status === 'placed' && (() => {
+                      {hasRemaining && (() => {
                         const corridor = getCorridorForDistrict(order.district);
                         const otherMergeable = pendingOrders.filter(
                           (o) => o.id !== order.id && getCorridorForDistrict(o.district) === corridor
@@ -501,10 +693,12 @@ export function Orders() {
                               openMergeModal([order.id, ...otherMergeable.map((o) => o.id)]);
                             }}
                             className="hidden sm:inline-flex items-center gap-1 text-[10px] font-bold tracking-wider px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-gold hover:bg-amber-500/20 hover:border-gold transition-all"
-                            title={`Merge with ${otherMergeable.length} other pending order(s) in ${corridor}`}
+                            title={`Merge ${remainingSqft > 0 ? `${remainingSqft} sqft remaining` : 'order'} with ${otherMergeable.length} other pending order(s) in ${corridor}`}
                           >
                             <GitMerge className="h-2.5 w-2.5" />
-                            Merge Load (+{otherMergeable.length})
+                            {remainingSqft > 0 && orderTrips.length > 0
+                              ? `Merge Remaining (${remainingSqft.toLocaleString('en-IN')} sqft)`
+                              : `Merge Load (+${otherMergeable.length})`}
                           </button>
                         );
                       })()}
@@ -582,9 +776,43 @@ export function Orders() {
                       <div className="flex items-center justify-between border-b border-ink-800 bg-ink-950/60 px-4 py-3">
                         <div className="text-xs text-neutral-400">
                           Total Volume: <strong className="text-white font-medium">{orderSqft(order).toLocaleString('en-IN')} sqft</strong>
+                          {remainingSqft > 0 && orderTrips.length > 0 && (
+                            <span className="ml-2 text-amber-400 font-semibold">
+                              · Remaining Balance: {remainingSqft.toLocaleString('en-IN')} sqft
+                            </span>
+                          )}
                         </div>
-                        <div className="flex items-center gap-2">
-                          {((order.status === 'placed' || order.status === 'confirmed' || order.status === 'dispatched') && hasRemaining) && !isAssigning ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {needsAnotherFleet && !isAssigning ? (
+                            <>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openSplitFleetModal(order);
+                                }}
+                                className="rounded-md bg-gold px-3.5 py-1.5 text-xs font-black text-ink-950 transition-all hover:bg-gold-400 flex items-center gap-1.5 shadow-lg shadow-gold/20 hover:scale-[1.03] active:scale-[0.98] ring-2 ring-gold/40 animate-pulse"
+                              >
+                                <TruckIcon className="h-3.5 w-3.5" />
+                                <span>
+                                  {orderTrips.length > 0
+                                    ? `+ Assign Fleet #${orderTrips.length + 1} (${remainingSqft.toLocaleString('en-IN')} sqft rem.)`
+                                    : `Split & Assign Fleets (${requiredFleets})`}
+                                </span>
+                              </button>
+
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openMergeModal([order.id]);
+                                }}
+                                className="rounded-md bg-amber-500/10 border border-amber-500/40 hover:bg-amber-500/20 text-gold px-3 py-1.5 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-sm hover:scale-[1.02] active:scale-[0.98]"
+                                title={`Merge remaining ${remainingSqft.toLocaleString('en-IN')} sqft with another order in the same corridor`}
+                              >
+                                <GitMerge className="h-3.5 w-3.5" />
+                                <span>Merge Remaining ({remainingSqft.toLocaleString('en-IN')} sqft)</span>
+                              </button>
+                            </>
+                          ) : ((order.status === 'placed' || order.status === 'confirmed' || order.status === 'dispatched') && hasRemaining && !isAssigning) ? (
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -597,9 +825,22 @@ export function Orders() {
                               className="rounded-md bg-gold px-3.5 py-1.5 text-xs font-bold text-ink-950 transition-colors hover:bg-gold-400 flex items-center gap-1.5 shadow-md hover:scale-[1.02] active:scale-[0.98]"
                             >
                               <TruckIcon className="h-3.5 w-3.5" />
-                              {orderTrips.length > 0 ? 'Assign Addl Lorry' : 'Assign Lorry'}
+                              <span>{orderTrips.length > 0 ? 'Assign Addl Lorry' : 'Assign Lorry'}</span>
                             </button>
                           ) : null}
+
+                          {totalOrderedSqft > 5000 && !needsAnotherFleet && !isAssigning && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openSplitFleetModal(order);
+                              }}
+                              className="rounded-md bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.1] px-3 py-1.5 text-xs font-bold text-neutral-300 transition-colors flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Layers className="h-3.5 w-3.5 text-gold" />
+                              <span>Fleet Allocations ({orderTrips.length})</span>
+                            </button>
+                          )}
 
                           {order.status === 'confirmed' && !hasRemaining && (
                             <span className="text-xs text-green-300 bg-green-500/10 border border-green-500/20 px-2.5 py-1.5 rounded-md font-semibold">
@@ -767,8 +1008,15 @@ export function Orders() {
                         </div>
 
                         <div className="border-t border-ink-700 px-4 py-3 bg-ink-950/40 space-y-3">
-                          <div className="flex items-center justify-between text-xs text-neutral-400">
-                            <span className="font-semibold">Fulfillment Progress:</span>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-400">
+                            <span className="font-semibold flex items-center gap-1.5">
+                              <span>Fulfillment Progress:</span>
+                              {totalOrderedSqft > 5000 && orderTrips.length > 0 && orderTrips.length < requiredFleets && (
+                                <span className="text-[11px] text-amber-400 font-normal">
+                                  (Fleet #{orderTrips.length} reached 5,000 sqft capacity limit · Fleet #{orderTrips.length + 1} needed for {remainingSqft.toLocaleString('en-IN')} sqft balance)
+                                </span>
+                              )}
+                            </span>
                             <span className={loadedPercentage === 100 ? "text-green-400 font-bold" : "text-gold font-bold"}>
                               {totalLoadedSqft.toLocaleString('en-IN')} / {totalOrderedSqft.toLocaleString('en-IN')} SQFT ({loadedPercentage}%)
                             </span>
@@ -780,47 +1028,75 @@ export function Orders() {
                             />
                           </div>
 
-                          {orderTrips.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-ink-800/40 text-xs">
-                              <span className="text-neutral-500">Assigned Lorries:</span>
-                              {orderTrips.map((t) => {
-                                const l = lorries.find((lorry) => lorry.id === t.lorryId);
-                                const statusColors: Partial<Record<TripStatus, string>> = {
-                                  loading: 'bg-amber-400/10 text-amber-300 border-amber-400/25',
-                                  loaded: 'bg-amber-500/15 text-amber-200 border-amber-500/30',
-                                  'in-transit': 'bg-blue-400/10 text-blue-300 border-blue-400/25',
-                                  arrived_kerala: 'bg-purple-400/10 text-purple-300 border-purple-400/25',
-                                  return_sand_loading: 'bg-orange-400/10 text-orange-300 border-orange-400/25',
-                                  returning: 'bg-indigo-400/10 text-indigo-300 border-indigo-400/25',
-                                  returned_to_base: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
-                                  completed: 'bg-green-500/15 text-green-300 border-green-500/30',
-                                  delivered: 'bg-gold/10 text-gold border-gold/25',
-                                  paid: 'bg-green-400/10 text-green-300 border-green-400/25'
-                                };
-                                return (
-                                  <Link
-                                    key={t.id}
-                                    to={t.status === 'loading' ? `/loading?tripId=${t.id}&lorryId=${l?.id || t.lorryId}` : `/trips/${t.id}`}
-                                    onClick={(e) => e.stopPropagation()}
-                                    className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[10px] font-semibold border transition-all hover:scale-[1.03] ${statusColors[t.status] || 'bg-gold/10 text-gold border-gold/25'}`}
-                                    title={t.status === 'loading' ? 'Click to record multi-quarry stones and labour details' : 'View Trip Details'}
-                                  >
-                                    <span>{l?.plate || 'Lorry'}</span>
-                                    {t.isConsolidated && (
-                                      <span className="rounded bg-emerald-500/25 px-1 py-0.5 text-[9px] text-emerald-300 font-bold border border-emerald-500/30">
-                                        Multi-Drop
-                                      </span>
-                                    )}
-                                    <span className="h-1.5 w-1.5 rounded-full bg-current opacity-80" />
-                                    <span className="capitalize">{t.status.replace('-', ' ')}</span>
-                                    {t.status === 'loading' && (
-                                      <span className="ml-1 text-[9px] underline font-bold">Load →</span>
-                                    )}
-                                  </Link>
-                                );
-                              })}
-                            </div>
-                          )}
+                          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-ink-800/40 text-xs">
+                            <span className="text-neutral-500">Assigned Lorries:</span>
+                            {orderTrips.map((t, idx) => {
+                              const l = lorries.find((lorry) => lorry.id === t.lorryId);
+                              const statusColors: Partial<Record<TripStatus, string>> = {
+                                loading: 'bg-amber-400/10 text-amber-300 border-amber-400/25',
+                                loaded: 'bg-amber-500/15 text-amber-200 border-amber-500/30',
+                                'in-transit': 'bg-blue-400/10 text-blue-300 border-blue-400/25',
+                                arrived_kerala: 'bg-purple-400/10 text-purple-300 border-purple-400/25',
+                                return_sand_loading: 'bg-orange-400/10 text-orange-300 border-orange-400/25',
+                                returning: 'bg-indigo-400/10 text-indigo-300 border-indigo-400/25',
+                                returned_to_base: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+                                completed: 'bg-green-500/15 text-green-300 border-green-500/30',
+                                delivered: 'bg-gold/10 text-gold border-gold/25',
+                                paid: 'bg-green-400/10 text-green-300 border-green-400/25'
+                              };
+                              return (
+                                <Link
+                                  key={t.id}
+                                  to={t.status === 'loading' ? `/loading?tripId=${t.id}&lorryId=${l?.id || t.lorryId}` : `/trips/${t.id}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[10px] font-semibold border transition-all hover:scale-[1.03] ${statusColors[t.status] || 'bg-gold/10 text-gold border-gold/25'}`}
+                                  title={t.status === 'loading' ? 'Click to record multi-quarry stones and labour details' : 'View Trip Details'}
+                                >
+                                  {totalOrderedSqft > 5000 && (
+                                    <span className="rounded bg-gold/20 text-gold px-1.5 py-0.5 text-[9px] font-black border border-gold/30">
+                                      Fleet #{idx + 1}
+                                    </span>
+                                  )}
+                                  <span>{l?.plate || 'Lorry'}</span>
+                                  {t.isConsolidated && (
+                                    <span className="rounded bg-emerald-500/25 px-1 py-0.5 text-[9px] text-emerald-300 font-bold border border-emerald-500/30">
+                                      Multi-Drop
+                                    </span>
+                                  )}
+                                  <span className="h-1.5 w-1.5 rounded-full bg-current opacity-80" />
+                                  <span className="capitalize">{t.status.replace('-', ' ')}</span>
+                                  {(t.status === 'completed' || t.status === 'returned_to_base' || t.status === 'delivered') && remainingSqft > 0 && (
+                                    <span className="ml-1 rounded bg-emerald-500/20 text-emerald-300 px-1 py-0.5 text-[9px] font-bold border border-emerald-500/30">
+                                      Trip Done · Ready for Round 2
+                                    </span>
+                                  )}
+                                  {t.status === 'loading' && (
+                                    <span className="ml-1 text-[9px] underline font-bold">Load →</span>
+                                  )}
+                                </Link>
+                              );
+                            })}
+
+                            {/* Direct Action Button to assign the next fleet for remaining volume */}
+                            {needsAnotherFleet && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openSplitFleetModal(order);
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-md border border-dashed border-amber-500/60 bg-amber-500/15 px-3 py-1 text-[10px] font-bold text-gold hover:bg-amber-500/25 hover:border-gold transition-all shadow-sm active:scale-95 animate-pulse cursor-pointer"
+                                title={`Vehicle fleet capacity limit is 5,000 sqft. Click to assign Fleet #${orderTrips.length + 1} for remaining ${remainingSqft.toLocaleString('en-IN')} sqft.`}
+                              >
+                                <PlusIcon className="h-3 w-3" />
+                                <span>+ Assign Fleet #{orderTrips.length + 1} ({remainingSqft.toLocaleString('en-IN')} sqft rem.)</span>
+                              </button>
+                            )}
+
+                            {orderTrips.length === 0 && !needsAnotherFleet && (
+                              <span className="text-neutral-500 italic text-[11px]">No lorries assigned yet</span>
+                            )}
+                          </div>
                         </div>
 
                         <div className="flex items-center justify-between border-t border-ink-700 px-4 py-2.5 text-xs text-neutral-500 bg-ink-950/20">
@@ -1012,7 +1288,9 @@ export function Orders() {
                                 const isChecked = selectedMergeOrderIds.includes(ord.id);
                                 const bParty = unloadingParties.find((up) => up.id === ord.unloadingPartyId);
                                 const corridor = getCorridorForDistrict(ord.district);
-                                const sqft = orderSqft(ord);
+                                const totalOrdSqft = getOrderTotalSqft(ord);
+                                const remSqft = getOrderRemainingSqft(ord, trips);
+                                const isPartialRemainder = remSqft < totalOrdSqft;
                                 const val = orderTotal(ord);
 
                                 return (
@@ -1044,17 +1322,32 @@ export function Orders() {
                                           <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-white/[0.06] text-neutral-300 border border-white/[0.08]">
                                             {corridor}
                                           </span>
+                                          {isPartialRemainder && (
+                                            <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-amber-500/20 text-gold border border-amber-500/30">
+                                              Remainder ({remSqft.toLocaleString('en-IN')} / {totalOrdSqft.toLocaleString('en-IN')} sqft)
+                                            </span>
+                                          )}
                                         </div>
                                         <p className="text-xs text-neutral-400 mt-0.5">
                                           {bParty?.name || 'Customer'} · <span className="text-neutral-300 font-medium">{ord.district}</span>
+                                          {isPartialRemainder && (
+                                            <span className="text-[11px] text-neutral-500 ml-1.5">
+                                              · Fleet #1 dispatched, remaining {remSqft.toLocaleString('en-IN')} sqft ready to merge
+                                            </span>
+                                          )}
                                         </p>
                                       </div>
                                     </div>
 
                                     <div className="text-right">
                                       <p className="text-xs font-bold text-white">
-                                        {sqft.toLocaleString('en-IN')} <span className="text-[10px] font-normal text-neutral-400">sqft</span>
+                                        {remSqft.toLocaleString('en-IN')} <span className="text-[10px] font-normal text-neutral-400">sqft</span>
                                       </p>
+                                      {isPartialRemainder && (
+                                        <p className="text-[10px] text-amber-400 font-semibold">
+                                          Balance Load
+                                        </p>
+                                      )}
                                       <p className="text-[11px] font-mono text-gold">
                                         {formatINR(val)}
                                       </p>
@@ -1115,10 +1408,10 @@ export function Orders() {
                           {/* Live Vehicle Capacity Gauge */}
                           {(() => {
                             const selectedOrders = orders.filter((o) => selectedMergeOrderIds.includes(o.id));
-                            const totalSqft = selectedOrders.reduce((sum, o) => sum + orderSqft(o), 0);
+                            const totalSqft = selectedOrders.reduce((sum, o) => sum + getOrderRemainingSqft(o, trips), 0);
                             const totalVal = selectedOrders.reduce((sum, o) => sum + orderTotal(o), 0);
                             const chosenLorry = lorries.find((l) => l.id === mergeLorryId);
-                            const maxCapacity = chosenLorry ? chosenLorry.capacitySqft : 1805;
+                            const maxCapacity = chosenLorry ? chosenLorry.capacitySqft : 5000;
                             const utilPercent = Math.round((totalSqft / maxCapacity) * 100);
                             const isOverload = totalSqft > maxCapacity;
 
@@ -1189,6 +1482,9 @@ export function Orders() {
                                 const o = orders.find((ord) => ord.id === id);
                                 if (!o) return null;
                                 const p = unloadingParties.find((up) => up.id === o.unloadingPartyId);
+                                const ordRemSqft = getOrderRemainingSqft(o, trips);
+                                const ordTotSqft = getOrderTotalSqft(o);
+                                const isPart = ordRemSqft < ordTotSqft;
                                 return (
                                   <div key={id} className="flex items-center gap-2 pl-2 border-l-2 border-gold/30 ml-2.5 py-0.5 text-neutral-300">
                                     <span className="flex h-4 w-4 items-center justify-center rounded-full bg-white/[0.1] text-[9px] font-bold text-white">{idx + 2}</span>
@@ -1196,7 +1492,10 @@ export function Orders() {
                                     <span className="text-neutral-500">·</span>
                                     <span className="text-neutral-300 font-semibold">{o.district}</span>
                                     <span className="text-neutral-500">·</span>
-                                    <span className="text-[11px] text-gold font-mono">{orderSqft(o).toLocaleString('en-IN')} sqft</span>
+                                    <span className="text-[11px] text-gold font-mono">
+                                      {ordRemSqft.toLocaleString('en-IN')} sqft
+                                      {isPart && <span className="text-[9px] text-neutral-400 ml-1">(rem. balance)</span>}
+                                    </span>
                                     <span className="text-[10px] text-neutral-500 font-mono">(#{o.code})</span>
                                   </div>
                                 );
@@ -1231,6 +1530,311 @@ export function Orders() {
                             <>
                               <GitMerge className="h-4 w-4" />
                               <span>Merge & Dispatch Fleet ({selectedMergeOrderIds.length} Orders)</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </motion.div>
+                  </div>
+                )}
+              </AnimatePresence>
+
+              {/* Multi-Fleet Capacity Split & Assignment Modal (Orders > 5000 sqft) */}
+              <AnimatePresence>
+                {splitModalOrder && (
+                  <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-md overflow-y-auto">
+                    <motion.div
+                      initial={{ opacity: 0, scale: 0.95, y: 15 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={{ opacity: 0, scale: 0.95, y: 15 }}
+                      className="relative w-full max-w-3xl my-auto rounded-2xl border border-white/[0.12] bg-[#0C1117] p-5 sm:p-7 shadow-2xl backdrop-blur-2xl text-neutral-100 space-y-6 max-h-[92vh] flex flex-col"
+                    >
+                      {/* Header */}
+                      <div className="flex items-start justify-between border-b border-white/[0.08] pb-4 shrink-0">
+                        <div className="flex items-center gap-3">
+                          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 border border-amber-500/30 text-gold shadow-lg shadow-amber-500/10">
+                            <TruckIcon className="h-5 w-5" />
+                          </div>
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <h2 className="text-lg font-bold text-white tracking-tight">Multi-Fleet Capacity Split Assignment</h2>
+                              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500/15 text-gold border border-amber-500/30">
+                                5,000 sqft / Fleet Limit
+                              </span>
+                            </div>
+                            <p className="text-xs text-neutral-400 mt-0.5">
+                              Order <strong className="text-white font-mono">#{splitModalOrder.code}</strong> exceeds standard fleet capacity ({orderSqft(splitModalOrder).toLocaleString('en-IN')} sq.ft). Allocate across {splitAssignments.length} separate vehicles.
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSplitModalOrder(null)}
+                          className="p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-white/[0.06] transition-colors"
+                        >
+                          <XIcon className="h-5 w-5" />
+                        </button>
+                      </div>
+
+                      {/* Modal Body - Scrollable */}
+                      <div className="overflow-y-auto ti-scroll space-y-5 pr-1 flex-1">
+                        {/* Messages */}
+                        {splitError && (
+                          <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs flex items-center gap-2">
+                            <AlertTriangle className="h-4 w-4 shrink-0" />
+                            <span>{splitError}</span>
+                          </div>
+                        )}
+                        {splitSuccess && (
+                          <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
+                            <CheckCircle2 className="h-4 w-4 shrink-0" />
+                            <span>{splitSuccess}</span>
+                          </div>
+                        )}
+
+                        {/* Capacity Summary & Fleet Gauge */}
+                        {(() => {
+                          const totalOrdSqft = orderSqft(splitModalOrder);
+                          const buyer = unloadingParties.find((up) => up.id === splitModalOrder.unloadingPartyId);
+                          return (
+                            <div className="rounded-xl border border-white/[0.08] bg-ink-900/50 p-4 space-y-3">
+                              <div className="flex items-center justify-between">
+                                <div>
+                                  <span className="text-xs text-neutral-400">Consignment Destination:</span>
+                                  <p className="text-sm font-bold text-white">{buyer?.name || 'Customer'} · {splitModalOrder.district}</p>
+                                </div>
+                                <div className="text-right">
+                                  <span className="text-[10px] uppercase tracking-wider text-neutral-400">Total Order Volume</span>
+                                  <p className="text-base font-black text-gold font-mono">{totalOrdSqft.toLocaleString('en-IN')} <span className="text-xs font-normal text-neutral-300">sq.ft</span></p>
+                                </div>
+                              </div>
+
+                              {/* Multi-Fleet Volume Allocation Bars */}
+                              <div className="space-y-1.5">
+                                <div className="flex justify-between text-[11px] text-neutral-400">
+                                  <span>Vehicle Fleet Load Distribution</span>
+                                  <span className="text-gold font-semibold">{splitAssignments.length} Fleet Vehicles Required</span>
+                                </div>
+                                <div className="flex h-3 w-full gap-1 rounded-full bg-ink-850 p-0.5 overflow-hidden border border-ink-800">
+                                  {splitAssignments.map((asg, idx) => {
+                                    const percent = totalOrdSqft > 0 ? (asg.allocatedSqft / totalOrdSqft) * 100 : 0;
+                                    const colors = [
+                                      'bg-amber-400',
+                                      'bg-blue-400',
+                                      'bg-emerald-400',
+                                      'bg-purple-400'
+                                    ];
+                                    return (
+                                      <div
+                                        key={asg.key}
+                                        style={{ width: `${percent}%` }}
+                                        className={`h-full rounded-sm ${colors[idx % colors.length]} transition-all`}
+                                        title={`Fleet #${idx + 1}: ${asg.allocatedSqft.toLocaleString('en-IN')} sq.ft (${Math.round(percent)}%)`}
+                                      />
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })()}
+
+                        {/* Currently Assigned Fleets (if any) */}
+                        {(() => {
+                          const existingOrderTrips = trips.filter((t) => t.orderId === splitModalOrder.id || (t.orderIds && t.orderIds.includes(splitModalOrder.id)));
+                          if (existingOrderTrips.length === 0) return null;
+                          return (
+                            <div className="space-y-2">
+                              <label className="text-xs font-bold uppercase tracking-wider text-neutral-400 flex items-center gap-1.5">
+                                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                                Currently Assigned Fleet Vehicles ({existingOrderTrips.length})
+                              </label>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                {existingOrderTrips.map((t, idx) => {
+                                  const l = lorries.find((lorry) => lorry.id === t.lorryId);
+                                  const d = drivers.find((dr) => dr.id === t.driverId);
+                                  return (
+                                    <div
+                                      key={t.id}
+                                      className="flex items-center justify-between p-3 rounded-xl bg-ink-900/60 border border-emerald-500/25 shadow-sm"
+                                    >
+                                      <div className="flex items-center gap-2.5">
+                                        <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-emerald-500/20 text-emerald-300 text-xs font-black">
+                                          #{idx + 1}
+                                        </span>
+                                        <div>
+                                          <p className="text-xs font-bold text-white">{l?.plate || t.lorryId}</p>
+                                          <p className="text-[10px] text-neutral-400">{d?.name || 'Driver'} · <span className="capitalize text-emerald-400 font-semibold">{t.status.replace('-', ' ')}</span></p>
+                                        </div>
+                                      </div>
+                                      <span className="text-[10px] font-mono text-emerald-300 font-bold bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
+                                        5,000 sqft (Full)
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })()}
+
+                        {/* Fleet Allocation Cards */}
+                        <div className="space-y-4">
+                          <label className="text-xs font-bold uppercase tracking-wider text-neutral-300 flex items-center gap-1.5">
+                            <Layers className="h-3.5 w-3.5 text-gold" />
+                            {trips.filter((t) => t.orderId === splitModalOrder.id || (t.orderIds && t.orderIds.includes(splitModalOrder.id))).length > 0
+                              ? `Assign Additional Fleet Vehicles (${splitAssignments.length} Fleet${splitAssignments.length !== 1 ? 's' : ''} Remaining)`
+                              : `Configure Fleet Vehicles & Drivers (${splitAssignments.length} Fleets)`}
+                          </label>
+
+                          <div className="space-y-3">
+                            {splitAssignments.map((assignment, index) => {
+                              const existingTripsCount = trips.filter((t) => t.orderId === splitModalOrder.id || (t.orderIds && t.orderIds.includes(splitModalOrder.id))).length;
+                              const fleetNum = assignment.fleetNumber || (existingTripsCount + index + 1);
+                              const isFirst = fleetNum === 1;
+                              return (
+                                <div
+                                  key={assignment.key}
+                                  className="rounded-xl border border-white/[0.08] bg-ink-900/70 p-4 space-y-3"
+                                >
+                                  <div className="flex items-center justify-between border-b border-ink-800 pb-2.5">
+                                    <div className="flex items-center gap-2">
+                                      <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-gold/20 text-gold text-xs font-black">
+                                        #{fleetNum}
+                                      </span>
+                                      <span className="text-sm font-bold text-white">
+                                        Fleet Vehicle #{fleetNum}
+                                      </span>
+                                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-ink-800 text-neutral-300 border border-ink-700">
+                                        {isFirst ? 'Primary Load Slice (Capped @ 5,000 sqft)' : `Remaining Balance Slice (Fleet #${fleetNum})`}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="text-xs text-neutral-400">Load Target:</span>
+                                      <span className="text-xs font-mono font-bold text-gold bg-gold/10 px-2 py-0.5 rounded border border-gold/20">
+                                        {assignment.allocatedSqft.toLocaleString('en-IN')} sq.ft
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                                    {/* Lorry Selector */}
+                                    <div>
+                                      <label className="block text-[11px] text-neutral-400 mb-1">
+                                        Assigned Lorry <span className="text-red-400">*</span>
+                                      </label>
+                                      <select
+                                        value={assignment.lorryId}
+                                        onChange={(e) => handleUpdateSplitAssignment(index, { lorryId: e.target.value })}
+                                        className="w-full rounded-xl border border-ink-700 bg-ink-950 px-3 py-2 text-xs text-white focus:border-gold focus:outline-none"
+                                      >
+                                        <option value="">-- Select Lorry --</option>
+                                        {lorries.filter((l) => l.status !== 'sold').map((l) => {
+                                          const isSelectedElsewhere = splitAssignments.some((other, oIdx) => oIdx !== index && other.lorryId === l.id);
+                                          const isCurrentlyBusy = trips.some((t) => 
+                                            (t.lorryId === l.id || t.lorryId === l.plate) && 
+                                            (t.status === 'loading' || t.status === 'loaded' || t.status === 'in-transit' || t.status === 'arrived_kerala' || t.status === 'return_sand_loading' || t.status === 'returning')
+                                          );
+                                          const wasFleet1ForThisOrder = trips.some((t) => 
+                                            (t.orderId === splitModalOrder.id || (t.orderIds && t.orderIds.includes(splitModalOrder.id))) && 
+                                            (t.lorryId === l.id || t.lorryId === l.plate)
+                                          );
+                                          const isFleet1Completed = wasFleet1ForThisOrder && !isCurrentlyBusy;
+
+                                          let badgeText = '';
+                                          if (isSelectedElsewhere) {
+                                            badgeText = ' [Selected in another fleet]';
+                                          } else if (isCurrentlyBusy) {
+                                            badgeText = ' [Currently In-Transit/Loading]';
+                                          } else if (isFleet1Completed) {
+                                            badgeText = ' ★ [Fleet #1 - Ready for Round 2!]';
+                                          } else {
+                                            badgeText = ` (${l.status})`;
+                                          }
+
+                                          return (
+                                            <option 
+                                              key={l.id} 
+                                              value={l.id} 
+                                              disabled={isSelectedElsewhere || isCurrentlyBusy}
+                                              className={isFleet1Completed ? 'text-gold font-bold bg-ink-900' : ''}
+                                            >
+                                              {l.plate} · Cap: {l.capacitySqft.toLocaleString('en-IN')} sqft{badgeText}
+                                            </option>
+                                          );
+                                        })}
+                                      </select>
+                                    </div>
+
+                                    {/* Driver Selector */}
+                                    <div>
+                                      <label className="block text-[11px] text-neutral-400 mb-1">
+                                        Assigned Driver <span className="text-red-400">*</span>
+                                      </label>
+                                      <select
+                                        value={assignment.driverId}
+                                        onChange={(e) => handleUpdateSplitAssignment(index, { driverId: e.target.value })}
+                                        className="w-full rounded-xl border border-ink-700 bg-ink-950 px-3 py-2 text-xs text-white focus:border-gold focus:outline-none"
+                                      >
+                                        <option value="">-- Select Driver --</option>
+                                        {drivers.filter((d) => d.status !== 'off-duty').map((d) => {
+                                          const isSelectedElsewhere = splitAssignments.some((other, oIdx) => oIdx !== index && other.driverId === d.id);
+                                          const isDriverBusy = trips.some((t) => 
+                                            t.driverId === d.id && 
+                                            (t.status === 'loading' || t.status === 'loaded' || t.status === 'in-transit' || t.status === 'arrived_kerala' || t.status === 'return_sand_loading' || t.status === 'returning')
+                                          );
+                                          const wasFleet1Driver = trips.some((t) => 
+                                            (t.orderId === splitModalOrder.id || (t.orderIds && t.orderIds.includes(splitModalOrder.id))) && 
+                                            t.driverId === d.id
+                                          );
+                                          const isReadyRound2 = wasFleet1Driver && !isDriverBusy;
+
+                                          return (
+                                            <option 
+                                              key={d.id} 
+                                              value={d.id} 
+                                              disabled={isSelectedElsewhere || isDriverBusy}
+                                              className={isReadyRound2 ? 'text-gold font-bold bg-ink-900' : ''}
+                                            >
+                                              {d.name} · {d.phone}{isSelectedElsewhere ? ' [Assigned]' : isDriverBusy ? ' [In-Transit]' : isReadyRound2 ? ' ★ [Fleet #1 Driver - Ready for Round 2!]' : ''}
+                                            </option>
+                                          );
+                                        })}
+                                      </select>
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Footer Actions */}
+                      <div className="flex items-center justify-end gap-3 pt-3 border-t border-white/[0.08] shrink-0">
+                        <button
+                          type="button"
+                          disabled={isAssigningSplit}
+                          onClick={() => setSplitModalOrder(null)}
+                          className="rounded-xl px-4 py-2 text-xs font-semibold text-neutral-400 hover:text-white transition-colors cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isAssigningSplit || splitAssignments.some((a) => !a.lorryId || !a.driverId)}
+                          onClick={handleConfirmSplitAssignment}
+                          className="rounded-xl bg-gold hover:bg-gold-400 active:scale-95 px-5 py-2.5 text-xs font-bold text-ink-950 shadow-lg shadow-gold/20 transition-all cursor-pointer flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          {isAssigningSplit ? (
+                            <>
+                              <span className="h-3.5 w-3.5 rounded-full border-2 border-ink-950 border-t-transparent animate-spin" />
+                              <span>Assigning Multi-Fleet...</span>
+                            </>
+                          ) : (
+                            <>
+                              <TruckIcon className="h-4 w-4" />
+                              <span>Confirm & Dispatch All Fleets ({splitAssignments.length})</span>
                             </>
                           )}
                         </button>

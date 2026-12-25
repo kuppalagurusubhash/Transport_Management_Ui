@@ -25,7 +25,7 @@ import {
   type FinalTripAuditData,
   type TripStatus
 } from '../data/types';
-import { mockLorries, mockDrivers } from '../data/mockData';
+import { mockLorries, mockDrivers, mockStoneSpecs, mockDistrictRates } from '../data/mockData';
 import { ordersApi, tripsApi, lorriesApi, driversApi, notificationsApi, loadingPartiesApi, unloadingPartiesApi, stoneRatesApi, districtRatesApi } from '../api/index';
 
 interface OrdersContextValue {
@@ -47,6 +47,16 @@ interface OrdersContextValue {
   markNotificationRead: (id: string) => void;
   markAllRead: () => void;
   assignOrderToLorry: (orderId: string, lorryId: string, driverId: string) => void;
+  assignFleetsToOrder: (
+    orderId: string,
+    assignments: Array<{
+      lorryId: string;
+      driverId: string;
+      maxSqft?: number;
+      origin?: string;
+      date?: string;
+    }>
+  ) => Promise<{ success: boolean; createdTrips: Trip[]; message?: string }>;
   mergeOrdersToFleet: (
     orderIds: string[],
     lorryId: string,
@@ -118,8 +128,8 @@ export function OrdersProvider({ children }: { children: React.ReactNode }) {
   const [drivers, setDrivers] = useState<Driver[]>(mockDrivers);
   const [loadingParties, setLoadingParties] = useState<LoadingParty[]>([]);
   const [unloadingParties, setUnloadingParties] = useState<UnloadingParty[]>([]);
-  const [stoneSpecs, setStoneSpecs] = useState<StoneSpec[]>([]);
-  const [districtRates, setDistrictRates] = useState<DistrictRate[]>([]);
+  const [stoneSpecs, setStoneSpecs] = useState<StoneSpec[]>(mockStoneSpecs);
+  const [districtRates, setDistrictRates] = useState<DistrictRate[]>(mockDistrictRates);
 
   // Mount API database Synchronization
   const syncDatabase = useCallback(async () => {
@@ -177,8 +187,8 @@ export function OrdersProvider({ children }: { children: React.ReactNode }) {
       setNotifications(Array.isArray(apiNotifications) ? apiNotifications : []);
       setLoadingParties(Array.isArray(apiLoadingParties) ? apiLoadingParties : []);
       setUnloadingParties(Array.isArray(apiUnloadingParties) ? apiUnloadingParties : []);
-      setStoneSpecs(Array.isArray(apiStoneSpecs) ? apiStoneSpecs : []);
-      setDistrictRates(Array.isArray(apiDistrictRates) ? apiDistrictRates : []);
+      setStoneSpecs(Array.isArray(apiStoneSpecs) && apiStoneSpecs.length > 0 ? apiStoneSpecs : mockStoneSpecs);
+      setDistrictRates(Array.isArray(apiDistrictRates) && apiDistrictRates.length > 0 ? apiDistrictRates : mockDistrictRates);
       
       console.log("%c[Database Sync] Live state synchronized with database.", "color: #22c55e; font-weight: bold;");
     } catch (err: any) {
@@ -290,8 +300,217 @@ export function OrdersProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const assignFleetsToOrder: OrdersContextValue['assignFleetsToOrder'] = useCallback(
+    async (orderId: string, assignments: Array<{ lorryId: string; driverId: string; maxSqft?: number; origin?: string; date?: string }>) => {
+      const order = orders.find((o) => o.id === orderId);
+      if (!order) throw new Error('Order not found');
+      if (!assignments.length) throw new Error('At least one fleet assignment is required');
+
+      const totalOrderedSqft = order.lines.reduce((s, l) => s + (l.sqftPerPiece || 4) * l.pieces, 0);
+
+      // Try backend multi-fleet API call first
+      try {
+        const res = await ordersApi.assignFleets(orderId, assignments);
+        if (res && res.success) {
+          if (Array.isArray(res.createdTrips) && res.createdTrips.length > 0) {
+            setTrips((prev) => {
+              const existingIds = new Set(prev.map(t => t.id));
+              const fresh = res.createdTrips.filter(t => !existingIds.has(t.id));
+              return [...fresh, ...prev];
+            });
+          }
+          setOrders((prev) =>
+            prev.map((o) => (o.id === orderId ? { ...o, ...res.order } : o))
+          );
+          assignments.forEach((asg) => {
+            setLorries((prev) =>
+              prev.map((l) => (l.id === asg.lorryId ? { ...l, driverId: asg.driverId, status: 'active', location: 'Loading — Ramapuram yard' } : l))
+            );
+            setDrivers((prev) =>
+              prev.map((d) => (d.id === asg.driverId ? { ...d, status: 'active', lorryId: asg.lorryId } : d))
+            );
+          });
+          return { success: true, createdTrips: res.createdTrips, message: res.message };
+        }
+      } catch (err: any) {
+        console.warn('[OrdersContext] Backend multi-fleet API call fallback:', err.message);
+      }
+
+      // Optimistic / Local Fallback:
+      // Deduct already assigned pieces from previous trips for this order
+      const existingTrips = trips.filter(t => t.orderId === order.id || (t.orderIds && t.orderIds.includes(order.id)));
+      const alreadyAssignedPiecesBySpec = new Map<string, number>();
+      existingTrips.forEach(t => {
+        const tripLines = t.stoneLines || [];
+        let tripSqft = 0;
+        tripLines.forEach(tl => {
+          const spp = tl.sqftPerPiece || 4;
+          const maxFit = Math.floor(Math.max(0, 5000 - tripSqft) / spp);
+          const pcs = Math.min(tl.pieces || 0, maxFit);
+          if (pcs > 0) {
+            tripSqft += pcs * spp;
+            const key = `${tl.size}|${tl.thickness}|${tl.finish || 'rough'}`.toLowerCase();
+            alreadyAssignedPiecesBySpec.set(key, (alreadyAssignedPiecesBySpec.get(key) || 0) + pcs);
+          }
+        });
+      });
+
+      let poolLines = order.lines.map(l => {
+        const key = `${l.size}|${l.thickness}|${l.finish || 'rough'}`.toLowerCase();
+        const used = alreadyAssignedPiecesBySpec.get(key) || 0;
+        const remainingPcs = Math.max(0, l.pieces - used);
+        alreadyAssignedPiecesBySpec.set(key, Math.max(0, used - l.pieces));
+        return { ...l, pieces: remainingPcs };
+      }).filter(l => l.pieces > 0);
+
+      // If all lines were formally absorbed by an un-split legacy trip, compute residual pieces for remaining sqft
+      if (poolLines.length === 0 && totalOrderedSqft > 5000 && existingTrips.length < Math.ceil(totalOrderedSqft / 5000)) {
+        const remSqftNeeded = Math.max(0, totalOrderedSqft - (existingTrips.length * 5000));
+        poolLines = order.lines.map(l => {
+          const spp = l.sqftPerPiece || 4;
+          const neededPcs = Math.min(l.pieces, Math.ceil(remSqftNeeded / spp));
+          return { ...l, pieces: neededPcs };
+        }).filter(l => l.pieces > 0);
+      }
+
+      const newTrips: Trip[] = [];
+      let totalAssignedSqft = existingTrips.reduce((sum, t) => {
+        const s = t.stoneLines.reduce((sq, sl) => sq + (sl.sqftPerPiece || 4) * sl.pieces, 0);
+        return sum + Math.min(5000, s > 0 ? s : 5000);
+      }, 0);
+
+      for (let i = 0; i < assignments.length; i++) {
+        if (!poolLines.length) break;
+        const asg = assignments[i];
+        const lorry = lorries.find(l => l.id === asg.lorryId);
+        const lorryCap = asg.maxSqft || lorry?.capacitySqft || 5000;
+        let remainingCap = lorryCap;
+        const packedLines: any[] = [];
+        const nextPool: any[] = [];
+
+        for (const line of poolLines) {
+          const spp = line.sqftPerPiece || 4;
+          const maxPcs = Math.floor(remainingCap / spp);
+          const takePcs = Math.min(line.pieces, maxPcs);
+          const remPcs = line.pieces - takePcs;
+
+          if (takePcs > 0) {
+            packedLines.push({
+              id: `sl-${Date.now()}-${i}-${packedLines.length}`,
+              loadingPartyId: asg.origin || 'Ramapuram',
+              size: line.size,
+              thickness: line.thickness,
+              finish: line.finish,
+              sqftPerPiece: spp,
+              pieces: takePcs,
+              ratePerSqft: line.ratePerSqft,
+              orderId: order.id,
+              unloadingPartyId: order.unloadingPartyId
+            });
+            remainingCap -= takePcs * spp;
+            totalAssignedSqft += takePcs * spp;
+          }
+          if (remPcs > 0) {
+            nextPool.push({
+              ...line,
+              pieces: remPcs
+            });
+          }
+        }
+        poolLines = nextPool;
+
+        const tripCode = `TRP-${1043 + trips.length + i}`;
+        
+        // Inherit carry forward cash / advance from previous trip if driver/lorry completed a prior trip
+        const prevDriverTrip = trips.find(
+          (t) =>
+            (t.driverId === asg.driverId || t.lorryId === asg.lorryId) &&
+            (t.status === 'completed' || t.status === 'delivered' || t.status === 'returned_to_base' || !!t.finalAudit)
+        );
+        const openingAdvance =
+          prevDriverTrip?.driverClosingBalanceForwarded ??
+          prevDriverTrip?.finalAudit?.driverClosingBalanceForwarded ??
+          0;
+
+        const newTrip: Trip = {
+          id: `t-${Date.now()}-${i + 1}`,
+          code: tripCode,
+          lorryId: asg.lorryId,
+          driverId: asg.driverId,
+          origin: asg.origin || 'Ramapuram',
+          unloadingPartyId: order.unloadingPartyId,
+          status: 'loading',
+          date: asg.date || new Date().toISOString().split('T')[0],
+          stoneLines: packedLines,
+          workerPayments: [],
+          expenses: [],
+          amountPaid: 0,
+          driverOpeningBalance: openingAdvance,
+          orderId: order.id,
+          orderIds: [order.id]
+        };
+        newTrips.push(newTrip);
+
+        // Update lorry & driver
+        setLorries((prev) =>
+          prev.map((l) => (l.id === asg.lorryId ? { ...l, driverId: asg.driverId, status: 'active', location: 'Loading — Ramapuram yard' } : l))
+        );
+        setDrivers((prev) =>
+          prev.map((d) => (d.id === asg.driverId ? { ...d, status: 'active', lorryId: asg.lorryId } : d))
+        );
+      }
+
+      setTrips((prev) => [...newTrips, ...prev]);
+
+      const remSqft = Math.max(0, totalOrderedSqft - totalAssignedSqft);
+      const isFully = remSqft <= 0;
+
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId
+            ? {
+                ...o,
+                tripIds: Array.from(new Set([...(o.tripIds || []), ...newTrips.map(t => t.id)])),
+                status: isFully ? 'confirmed' : 'partially_dispatched',
+                assignedSqft: totalAssignedSqft,
+                remainingSqft: remSqft,
+                totalSqft: totalOrderedSqft
+              }
+            : o
+        )
+      );
+
+      const notif: AppNotification = {
+        id: `n${notifSeq++}`,
+        kind: 'order',
+        title: `Multi-Fleet Split Dispatch (${newTrips.length} Fleets)`,
+        body: `Order #${order.code} (${totalOrderedSqft.toLocaleString('en-IN')} sqft) assigned across ${newTrips.length} fleet(s). ${remSqft > 0 ? `${remSqft.toLocaleString('en-IN')} sqft remaining for next fleet.` : '100% assigned.'}`,
+        time: 'just now',
+        read: false,
+        orderId: order.id
+      };
+      setNotifications((prev) => [notif, ...prev]);
+
+      return { success: true, createdTrips: newTrips };
+    },
+    [orders, lorries, drivers, trips]
+  );
+
   const assignOrderToLorry = useCallback((orderId: string, lorryId: string, driverId: string) => {
-    // 1. Update order status to confirmed
+    const order = orders.find((o) => o.id === orderId);
+    if (!order) return;
+
+    const totalOrderedSqft = order.lines.reduce((s, l) => s + (l.sqftPerPiece || 4) * l.pieces, 0);
+
+    // If order exceeds 5000 sqft, cap this lorry to 5000 sqft (or lorry capacity) and preserve remaining
+    if (totalOrderedSqft > 5000) {
+      const lorry = lorries.find(l => l.id === lorryId);
+      const maxCap = lorry ? Math.min(lorry.capacitySqft, 5000) : 5000;
+      assignFleetsToOrder(orderId, [{ lorryId, driverId, maxSqft: maxCap }]);
+      return;
+    }
+
+    // Standard assignment for orders <= 5000 sqft
     setOrders((prev) =>
       prev.map((o) => (o.id === orderId ? { ...o, status: 'confirmed' } : o))
     );
@@ -340,9 +559,6 @@ export function OrdersProvider({ children }: { children: React.ReactNode }) {
     });
 
     // 4. Create Trip
-    const order = orders.find((o) => o.id === orderId);
-    if (!order) return;
-
     setTrips((prev) => {
       // Find latest previous trip for this driver/lorry to inherit carried forward cash float
       const prevDriverTrip = prev.find(
@@ -439,19 +655,43 @@ export function OrdersProvider({ children }: { children: React.ReactNode }) {
         console.warn('[OrdersContext Fallback] Could not update driver status:', err.message);
       });
 
-      // 4. Build Multi-Drop Consignment Route Stops
+      // 4. Build Multi-Drop Consignment Route Stops (carrying precise remaining balance for each order)
       const selectedOrders = orders.filter((o) => orderIds.includes(o.id));
       const dropStops = selectedOrders.map((ord) => {
         const buyer = unloadingParties.find((up) => up.id === ord.unloadingPartyId);
-        const pieces = ord.lines.reduce((acc, l) => acc + l.pieces, 0);
-        const sqft = ord.lines.reduce((acc, l) => acc + l.sqft, 0);
+        const totalPieces = ord.lines.reduce((acc, l) => acc + l.pieces, 0);
+        const totalOrdSqft = ord.lines.reduce((acc, l) => acc + (l.sqft || (l.sqftPerPiece || 4) * l.pieces), 0);
+
+        // Calculate already loaded sqft across existing trips (capped at 5,000 sqft per trip)
+        const ordTrips = trips.filter((t) => t.orderId === ord.id || (t.orderIds && t.orderIds.includes(ord.id)));
+        let loaded = 0;
+        for (const t of ordTrips) {
+          let tripSqft = 0;
+          if (t.isConsolidated && t.dropStops) {
+            const stop = t.dropStops.find((s) => s.orderId === ord.id);
+            tripSqft = stop?.sqft || 0;
+          } else if (t.stoneLines && t.stoneLines.length > 0) {
+            const orderLines = t.orderId === ord.id ? t.stoneLines : t.stoneLines.filter((l: any) => l.orderId === ord.id);
+            tripSqft = orderLines.reduce((s: number, l: any) => s + (l.sqftPerPiece || 4) * l.pieces, 0);
+          }
+          if (tripSqft === 0) {
+            const unassignedRemaining = Math.max(0, totalOrdSqft - loaded);
+            tripSqft = Math.min(5000, unassignedRemaining);
+          }
+          loaded += Math.min(5000, tripSqft);
+        }
+
+        const remSqft = Math.max(0, totalOrdSqft - loaded);
+        const effectiveSqft = remSqft > 0 ? remSqft : totalOrdSqft;
+        const effectivePieces = totalOrdSqft > 0 ? Math.max(1, Math.round((effectiveSqft / totalOrdSqft) * totalPieces)) : totalPieces;
+
         return {
           orderId: ord.id,
           unloadingPartyId: ord.unloadingPartyId,
           buyerName: buyer?.name || 'Buyer',
           district: ord.district,
-          pieces,
-          sqft,
+          pieces: effectivePieces,
+          sqft: effectiveSqft,
           status: 'pending'
         };
       });
@@ -459,6 +699,38 @@ export function OrdersProvider({ children }: { children: React.ReactNode }) {
       const uniqueUnloadingParties = Array.from(new Set(selectedOrders.map((o) => o.unloadingPartyId)));
       const primaryOrder = selectedOrders[0];
       let createdCode = '';
+
+      // 5. Pre-pack stone lines for ALL consolidated orders into this trip
+      const consolidatedStoneLines: StoneLine[] = [];
+      selectedOrders.forEach((ord) => {
+        const stop = dropStops.find((s) => s.orderId === ord.id);
+        const targetSqft = stop?.sqft ?? ord.lines.reduce((s, l) => s + (l.sqft || (l.sqftPerPiece || 4) * l.pieces), 0);
+        let remainingStopSqft = targetSqft;
+
+        ord.lines.forEach((line) => {
+          if (remainingStopSqft <= 0 && targetSqft > 0) return;
+          const spp = line.sqftPerPiece || 4;
+          const maxPcs = Math.floor(remainingStopSqft / spp);
+          const takePcs = stop ? Math.min(line.pieces, Math.max(1, maxPcs)) : line.pieces;
+
+          if (takePcs > 0) {
+            consolidatedStoneLines.push({
+              id: `sl-${ord.id}-${line.id}-${Date.now()}`,
+              loadingPartyId: 'Ramapuram',
+              size: line.size,
+              thickness: line.thickness,
+              finish: line.finish,
+              sqftPerPiece: spp,
+              pieces: takePcs,
+              ratePerSqft: line.ratePerSqft,
+              orderId: ord.id,
+              orderCode: ord.code,
+              unloadingPartyId: ord.unloadingPartyId
+            });
+            remainingStopSqft -= takePcs * spp;
+          }
+        });
+      });
 
       setTrips((prev) => {
         const prevDriverTrip = prev.find(
@@ -484,7 +756,7 @@ export function OrdersProvider({ children }: { children: React.ReactNode }) {
           unloadingPartyIds: uniqueUnloadingParties,
           status: 'loading',
           date: new Date().toISOString().split('T')[0],
-          stoneLines: [],
+          stoneLines: consolidatedStoneLines,
           workerPayments: [],
           expenses: [],
           amountPaid: 0,
@@ -1639,6 +1911,7 @@ export function OrdersProvider({ children }: { children: React.ReactNode }) {
         markNotificationRead,
         markAllRead,
         assignOrderToLorry,
+        assignFleetsToOrder,
         mergeOrdersToFleet,
         addLoadToTrip,
         dispatchTrip,

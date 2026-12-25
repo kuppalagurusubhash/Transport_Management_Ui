@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { XIcon, PlusIcon, Trash2Icon, ShoppingBagIcon, GlobeIcon, PencilIcon } from 'lucide-react';
+import { XIcon, PlusIcon, Trash2Icon, ShoppingBagIcon, GlobeIcon, PencilIcon, TruckIcon } from 'lucide-react';
 import { useOrders } from '../../store/OrdersContext';
 import { sizeToSqft, formatINR } from '../../utils/helpers';
 import { Finish, OrderLine } from '../../data/types';
@@ -102,6 +102,7 @@ export function CreateOrderModal({ isOpen, onClose }: CreateOrderModalProps) {
   }, [lines, selectedBuyer, districtRates, stoneSpecs, sellableSpecs]);
 
   const total = computedLines.reduce((s, l) => s + l.amount, 0);
+  const totalSqft = computedLines.reduce((s, l) => s + (l.totalSqft || 0), 0);
 
   if (!isOpen || !selectedBuyer) return null;
 
@@ -335,6 +336,27 @@ export function CreateOrderModal({ isOpen, onClose }: CreateOrderModalProps) {
                     />
                   </div>
 
+                  {/* Multi-Fleet Split Advisory for Orders > 5,000 sqft */}
+                  {totalSqft > 5000 && (
+                    <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 flex items-start gap-3 text-xs shadow-lg shadow-amber-500/5">
+                      <div className="p-2 rounded-lg bg-amber-500/20 text-gold border border-amber-500/30 shrink-0">
+                        <TruckIcon className="h-4 w-4" />
+                      </div>
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-bold text-white">
+                            Heavy Consignment: <span className="text-gold font-mono">{totalSqft.toLocaleString('en-IN')} sqft</span>
+                          </p>
+                          <span className="px-2 py-0.5 rounded text-[10px] font-extrabold uppercase bg-amber-500/20 text-gold border border-amber-500/40">
+                            {Math.ceil(totalSqft / 5000)} Fleets Required
+                          </span>
+                        </div>
+                        <p className="text-neutral-300 text-[11px] leading-relaxed">
+                          Our single-fleet capacity limit is <strong>5,000 sqft</strong>. This order will automatically require <strong>{Math.ceil(totalSqft / 5000)} separate fleets</strong> upon assignment to ensure safe transit and regulatory compliance.
+                        </p>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Footer Actions */}
                   <div className="mt-6 flex items-center justify-between border-t border-ink-800 pt-5">

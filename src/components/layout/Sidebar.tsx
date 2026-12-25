@@ -26,19 +26,20 @@ interface NavItem {
   badgeKey?: 'loading' | 'orders';
   icon: ComponentType<{
     className?: string;
+    strokeWidth?: number;
   }>;
 }
 
 interface NavSection {
+  id: string;
   title: string;
-  shortTitle: string;
   items: NavItem[];
 }
 
 const navSections: NavSection[] = [
   {
+    id: 'main',
     title: 'MAIN',
-    shortTitle: 'MAIN',
     items: [
       {
         to: '/',
@@ -53,20 +54,20 @@ const navSections: NavSection[] = [
       },
       {
         to: '/loading',
-        label: 'Loading',
+        label: 'Loading Hub',
         badgeKey: 'loading',
         icon: PackageOpenIcon
       },
       {
         to: '/trips',
-        label: 'Trips',
+        label: 'Trips & Routes',
         icon: RouteIcon
       }
     ]
   },
   {
+    id: 'operations',
     title: 'OPERATIONS',
-    shortTitle: 'OPS',
     items: [
       {
         to: '/fleet',
@@ -91,8 +92,8 @@ const navSections: NavSection[] = [
     ]
   },
   {
+    id: 'finance',
     title: 'FINANCE',
-    shortTitle: 'FIN',
     items: [
       {
         to: '/payments',
@@ -101,12 +102,12 @@ const navSections: NavSection[] = [
       },
       {
         to: '/expenses',
-        label: 'Expenses',
+        label: 'Trip Expenses',
         icon: WalletCardsIcon
       },
       {
         to: '/reports',
-        label: 'Reports',
+        label: 'Reports & Analytics',
         icon: FileTextIcon
       },
       {
@@ -141,211 +142,316 @@ export function Sidebar({ open, onClose }: SidebarProps) {
     navigate('/login');
   };
 
+  const userName = localStorage.getItem('name') || 'Owner';
+  const userRole = localStorage.getItem('userRole') || 'Administrator';
+
   return (
     <>
-      {/* Mobile backdrop */}
+      {/* Mobile Backdrop Overlay */}
       {open && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm lg:hidden"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md lg:hidden transition-opacity duration-300"
           onClick={onClose}
           aria-hidden="true"
         />
       )}
 
-      {/* Desktop Layout Rail Spacer (Ensures dashboard content never shifts when sidebar expands on hover) */}
-      <div className="hidden lg:block shrink-0 w-[90px] h-full pointer-events-none" />
+      {/* Desktop Layout Rail Spacer: 12px outer left margin + 64px rail width + 12px outer right margin = 88px */}
+      <div className="hidden lg:block shrink-0 w-[88px] h-full pointer-events-none" />
 
-      {/* Floating Capsule Sidebar Rail — Deep Jet-Black Obsidian Glass */}
+      {/* ==============================================================
+          DESKTOP: Ultra-Slim Liquid Glass Navigation Rail (64px width)
+          ============================================================== */}
       <aside
-        className={`group/sidebar fixed z-[60] flex flex-col transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]
-          /* Mobile full-height slide-out drawer */
-          inset-y-0 left-0 w-64 ${open ? 'translate-x-0' : '-translate-x-full'}
-          /* Desktop floating glass capsule dock */
-          lg:translate-x-0 lg:inset-y-auto lg:top-3 lg:bottom-3 lg:left-3 lg:w-[72px] lg:hover:w-64
-          rounded-none lg:rounded-[26px]
-          border-r lg:border border-white/[0.07]
-          bg-[#06080C]/90 backdrop-blur-2xl backdrop-saturate-150
-          shadow-[0_12px_40px_rgba(0,0,0,0.75),inset_0_1px_0_0_rgba(255,255,255,0.12)]
-          hover:shadow-[0_20px_50px_rgba(0,0,0,0.9),0_0_0_1px_rgba(255,255,255,0.1)]
-          overflow-hidden text-neutral-100 pt-safe pb-safe
-        `}
+        className="hidden lg:flex fixed z-[60] top-3 bottom-3 left-3 w-16 flex-col items-center justify-between rounded-[24px] border border-white/[0.08] text-neutral-100 py-3.5 select-none transition-all"
         style={{
-          backgroundImage: `
-            linear-gradient(180deg, rgba(14, 18, 25, 0.85) 0%, rgba(6, 8, 12, 0.95) 50%, rgba(3, 4, 6, 0.98) 100%)
-          `
+          backgroundColor: 'rgba(14, 17, 22, 0.68)',
+          backdropFilter: 'blur(24px) saturate(140%)',
+          WebkitBackdropFilter: 'blur(24px) saturate(140%)',
+          boxShadow:
+            '0 20px 48px rgba(0, 0, 0, 0.6), inset 0 1px 1px 0 rgba(255, 255, 255, 0.12), inset 0 0 0 1px rgba(255, 255, 255, 0.04)'
         }}
+        aria-label="Sidebar Navigation"
       >
-        {/* Brand Header */}
-        <div className="relative flex h-16 shrink-0 items-center justify-center lg:group-hover/sidebar:justify-between border-b border-white/[0.04] px-3.5">
+        {/* Top: SGSP Gold-and-White Logo (36px, without surrounding badge) */}
+        <div className="shrink-0 flex items-center justify-center w-full px-2">
           <NavLink
             to="/"
-            className="flex items-center gap-3 min-w-0 group/brand"
-            title="SGSP Transport & Logistics"
+            className="group/logo relative flex h-11 w-11 items-center justify-center rounded-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#F5B82E]"
+            title="SGSP Logistics Dashboard"
+            aria-label="SGSP Dashboard Overview"
           >
-            {/* Logo Emblem inside frosted squircle — Centered in collapsed mode */}
-            <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-b from-white/[0.08] to-white/[0.02] border border-white/[0.12] shadow-[0_4px_20px_rgba(0,0,0,0.5),inset_0_1px_1px_rgba(255,255,255,0.15)] transition-all duration-300 group-hover/sidebar:scale-105 group-hover/brand:border-[#F5B82E]/40">
-              <div className="pointer-events-none absolute inset-0 rounded-2xl bg-[#F5B82E]/10 blur-md transition-all duration-300 group-hover/sidebar:bg-[#F5B82E]/25" />
-              <img
-                src="/sidebar-logo.png"
-                alt="SGSP Logo"
-                className="relative h-9 w-9 object-contain filter drop-shadow-[0_2px_10px_rgba(245,184,46,0.5)] select-none transition-transform duration-300 group-hover/brand:scale-105"
-              />
-            </div>
-
-            {/* Brand Title (Visible on mobile, reveals on desktop hover) */}
-            <div className="leading-tight whitespace-nowrap overflow-hidden transition-all duration-300 opacity-100 max-w-full lg:opacity-0 lg:max-w-0 lg:group-hover/sidebar:opacity-100 lg:group-hover/sidebar:max-w-[160px]">
-              <p className="text-sm font-black tracking-[0.2em]">
-                <span className="text-white">SG</span>
-                <span className="text-[#F5B82E]">SP</span>
-              </p>
-              <p className="text-[8px] font-bold uppercase tracking-[0.18em] text-neutral-400 mt-0.5">
-                TRANSPORT &amp; LOGISTICS
-              </p>
+            <img
+              src="/sidebar-logo.png"
+              alt="SGSP Logo"
+              className="h-[36px] w-[36px] object-contain drop-shadow-[0_2px_8px_rgba(245,184,46,0.45)] select-none transition-transform duration-[180ms] ease-out group-hover/logo:scale-108"
+            />
+            {/* Tooltip */}
+            <div
+              role="tooltip"
+              className="pointer-events-none absolute left-[calc(100%+14px)] top-1/2 -translate-y-1/2 z-50 flex items-center gap-2 whitespace-nowrap rounded-xl border border-white/[0.1] bg-[#0E1116]/95 px-3 py-1.5 text-xs font-bold text-white shadow-[0_12px_28px_rgba(0,0,0,0.65)] backdrop-blur-xl opacity-0 scale-95 transition-all duration-[180ms] ease-out group-hover/logo:opacity-100 group-hover/logo:scale-100 group-focus-visible/logo:opacity-100 group-focus-visible/logo:scale-100"
+            >
+              <span className="text-[#F5B82E] font-black tracking-wider">SGSP</span>
+              <span className="text-white/80">Command Center</span>
+              <span className="absolute -left-1 top-1/2 -translate-y-1/2 h-2 w-2 rotate-45 border-l border-b border-white/[0.1] bg-[#0E1116]" />
             </div>
           </NavLink>
-
-          {/* Mobile Close Button */}
-          <button
-            onClick={onClose}
-            className="rounded-lg p-1 text-neutral-400 hover:bg-white/10 hover:text-white lg:hidden cursor-pointer shrink-0"
-            aria-label="Close menu"
-          >
-            <XIcon className="h-5 w-5" />
-          </button>
         </div>
 
-        {/* Navigation Categories and Items List */}
-        <div className="flex-1 overflow-y-auto overflow-x-hidden px-2 py-3 space-y-3.5 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
-          {navSections.map((section) => (
-            <div key={section.title} className="space-y-1">
-              {/* Category Header Label — Centered in collapsed rail */}
-              <div className="px-1 py-1 flex items-center justify-center lg:group-hover/sidebar:justify-start">
-                <span className="text-[9px] font-black tracking-widest text-neutral-500 uppercase select-none transition-all duration-200">
-                  <span className="hidden lg:inline lg:group-hover/sidebar:hidden">
-                    {section.shortTitle}
-                  </span>
-                  <span className="inline lg:hidden lg:group-hover/sidebar:inline tracking-[0.16em] text-[9.5px] text-neutral-400 px-1.5">
-                    {section.title}
-                  </span>
-                </span>
-              </div>
+        {/* Hairline Divider */}
+        <div className="w-8 h-[1px] bg-white/[0.08] my-2 shrink-0" />
 
-              {/* Items in Category — Centered icons in collapsed rail */}
-              <nav className="space-y-1.5 flex flex-col items-center w-full" aria-label={section.title}>
+        {/* Center: Navigation Items (Precisely Centered 44×44px Targets, No text clutter) */}
+        <div className="flex-1 w-full flex flex-col items-center justify-start gap-1 overflow-y-auto overflow-x-hidden px-2 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+          {navSections.map((section, sIdx) => (
+            <div key={section.id} className="w-full flex flex-col items-center">
+              {/* Group separator between sections */}
+              {sIdx > 0 && <div className="w-7 h-[1px] bg-white/[0.06] my-1.5 shrink-0" />}
+
+              <div className="w-full flex flex-col items-center gap-1">
                 {section.items.map((item) => {
                   const Icon = item.icon;
                   const badgeNum =
                     item.badgeKey === 'loading'
                       ? loadingCount
                       : item.badgeKey === 'orders'
-                        ? newOrdersCount
-                        : 0;
+                      ? newOrdersCount
+                      : 0;
 
                   return (
-                    <div
-                      key={item.to}
-                      className="relative w-full flex items-center justify-center lg:group-hover/sidebar:justify-start"
-                    >
+                    <div key={item.to} className="relative group/navitem flex items-center justify-center">
                       <NavLink
                         to={item.to}
                         end={item.to === '/'}
-                        onClick={onClose}
                         aria-label={item.label}
                         className={({ isActive }) =>
-                          `group/item relative flex h-10 items-center transition-all duration-200 select-none
-                          /* Mobile: full width */
-                          w-full justify-start px-2.5 rounded-xl
-                          /* Desktop Collapsed: exact 40px square squircle, icon dead center, zero excess space on right! */
-                          lg:w-10 lg:justify-center lg:p-0 lg:rounded-xl
-                          /* Desktop Hover: expands smoothly to full width */
-                          lg:group-hover/sidebar:w-full lg:group-hover/sidebar:justify-start lg:group-hover/sidebar:px-2.5
-                          ${isActive
-                            ? 'bg-white/[0.12] text-white border border-white/[0.18] shadow-[inset_0_1px_0_0_rgba(255,255,255,0.25),0_4px_16px_rgba(0,0,0,0.5)] backdrop-blur-xl'
-                            : 'text-neutral-400 hover:bg-white/[0.06] hover:text-white hover:border-white/10 border border-transparent'
+                          `relative flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-2xl transition-all duration-[180ms] ease-out focus:outline-none focus-visible:ring-2 focus-visible:ring-[#F5B82E] ${
+                            isActive
+                              ? 'bg-[#F5B82E]/15 border border-[#F5B82E]/35 text-[#F5B82E] shadow-[0_0_16px_rgba(245,184,46,0.22)]'
+                              : 'border border-transparent text-white/65 hover:text-[#F5B82E] hover:bg-[#F5B82E]/10 hover:border-[#F5B82E]/25 hover:shadow-[0_0_12px_rgba(245,184,46,0.15)]'
                           }`
                         }
                       >
                         {({ isActive }) => (
                           <>
-                            {/* Active Left Indicator Bar (Sits on outer edge of rail, does not push or crowd icon!) */}
+                            {/* Small Left Active Indicator */}
                             {isActive && (
-                              <span className="absolute -left-3.5 lg:group-hover/sidebar:-left-2 top-1/2 -translate-y-1/2 h-5 w-[3px] rounded-r-full bg-white shadow-[0_0_8px_rgba(255,255,255,0.85)] transition-all duration-200" />
+                              <span className="absolute left-[-6px] top-1/2 -translate-y-1/2 h-5 w-[3px] rounded-r-full bg-[#F5B82E] shadow-[0_0_8px_rgba(245,184,46,0.9)]" />
                             )}
 
-                            {/* Centered Icon Container (40px square, icon dead in the center) */}
-                            <div className="flex h-10 w-10 shrink-0 items-center justify-center">
-                              <div className="relative flex items-center justify-center">
-                                <Icon
-                                  className={`h-[18px] w-[18px] transition-colors duration-200 ${isActive
-                                      ? 'text-white drop-shadow-[0_2px_6px_rgba(255,255,255,0.4)]'
-                                      : 'text-neutral-400 group-hover/item:text-neutral-100'
-                                    }`}
-                                />
-                                {/* Collapsed Mini Badge Dot */}
-                                {badgeNum > 0 && (
-                                  <span className="absolute -top-1 -right-1.5 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-[#06080C] lg:group-hover/sidebar:hidden shadow-[0_0_6px_#34D399]" />
-                                )}
-                              </div>
-                            </div>
+                            {/* 20px Lucide Outline Icon */}
+                            <Icon
+                              className={`h-5 w-5 transition-transform duration-[180ms] ease-out group-hover/navitem:scale-108 ${
+                                isActive
+                                  ? 'text-[#F5B82E] drop-shadow-[0_2px_8px_rgba(245,184,46,0.5)]'
+                                  : 'text-white/65 group-hover/navitem:text-[#F5B82E]'
+                              }`}
+                              strokeWidth={1.8}
+                            />
 
-                            {/* Expanded Label & Pill Badge (Only revealed on hover) */}
-                            <div className="flex flex-1 items-center justify-between min-w-0 pr-1 overflow-hidden whitespace-nowrap transition-all duration-200 opacity-100 max-w-full lg:opacity-0 lg:max-w-0 lg:group-hover/sidebar:opacity-100 lg:group-hover/sidebar:max-w-[170px]">
-                              <span
-                                className={`truncate text-xs ${isActive ? 'font-bold text-white' : 'font-medium text-neutral-300'
-                                  }`}
-                              >
-                                {item.label}
-                              </span>
-
-                              {badgeNum > 0 && (
-                                <span className="ml-2 inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-extrabold rounded-full bg-white/15 text-white border border-white/20 shrink-0">
-                                  {badgeNum}
-                                </span>
-                              )}
-                            </div>
+                            {/* Micro Notification Dot */}
+                            {badgeNum > 0 && (
+                              <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-[#0E1116] shadow-[0_0_6px_#34D399]" />
+                            )}
                           </>
                         )}
                       </NavLink>
+
+                      {/* Accessible Liquid Glass Floating Tooltip (Hover & Keyboard Focus) */}
+                      <div
+                        role="tooltip"
+                        className="pointer-events-none absolute left-[calc(100%+14px)] top-1/2 -translate-y-1/2 z-50 flex items-center gap-2 whitespace-nowrap rounded-xl border border-white/[0.1] bg-[#0E1116]/95 px-3 py-1.5 text-xs font-semibold text-white shadow-[0_12px_28px_rgba(0,0,0,0.65)] backdrop-blur-xl opacity-0 scale-95 transition-all duration-[180ms] ease-out group-hover/navitem:opacity-100 group-hover/navitem:scale-100 group-focus-visible/navitem:opacity-100 group-focus-visible/navitem:scale-100"
+                      >
+                        <span>{item.label}</span>
+                        {badgeNum > 0 && (
+                          <span className="rounded-full bg-[#F5B82E]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#F5B82E] border border-[#F5B82E]/30">
+                            {badgeNum}
+                          </span>
+                        )}
+                        {/* Caret */}
+                        <span className="absolute -left-1 top-1/2 -translate-y-1/2 h-2 w-2 rotate-45 border-l border-b border-white/[0.1] bg-[#0E1116]" />
+                      </div>
                     </div>
                   );
                 })}
-              </nav>
+              </div>
             </div>
           ))}
         </div>
 
-        {/* User Account Footer Profile (Clickable to show Owner Info Modal from API) */}
-        <div className="shrink-0 border-t border-white/[0.04] p-2 bg-[#040608]/80 backdrop-blur-md pb-safe">
-          <div className="flex items-center justify-center lg:group-hover/sidebar:justify-between gap-2">
+        {/* Bottom Hairline Divider */}
+        <div className="w-8 h-[1px] bg-white/[0.08] my-2 shrink-0" />
+
+        {/* Bottom: Anchored Crown Button (Owner Profile) & Logout */}
+        <div className="shrink-0 flex flex-col items-center gap-1.5 w-full">
+          <div className="relative group/owner flex items-center justify-center">
             <button
               type="button"
               onClick={() => setOwnerModalOpen(true)}
-              className="flex items-center gap-2.5 min-w-0 p-1 rounded-xl hover:bg-white/[0.08] transition-all cursor-pointer group/owner text-left select-none"
-              title="Click to view Owner account info from API"
+              className="flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-2xl border border-white/[0.08] bg-white/[0.04] text-[#F5B82E] text-sm shadow-inner hover:border-[#F5B82E]/40 hover:bg-[#F5B82E]/15 hover:shadow-[0_0_14px_rgba(245,184,46,0.3)] hover:scale-105 active:scale-95 transition-all duration-[180ms] ease-out cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#F5B82E]"
+              aria-label="View Owner Profile"
             >
-              <div
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/[0.06] border border-white/[0.12] text-[#F5B82E] text-sm font-bold shadow-inner group-hover/owner:border-[#F5B82E]/50 group-hover/owner:scale-105 group-hover/owner:shadow-[0_0_12px_rgba(245,184,46,0.3)] transition-all"
-              >
-                👑
-              </div>
-              <div className="min-w-0 leading-tight whitespace-nowrap overflow-hidden transition-all duration-200 opacity-100 max-w-full lg:opacity-0 lg:max-w-0 lg:group-hover/sidebar:opacity-100 lg:group-hover/sidebar:max-w-[120px]">
-                <p className="truncate text-xs font-bold text-white group-hover/owner:text-[#F5B82E] transition-colors">
-                  {localStorage.getItem('name') || 'Owner'}
-                </p>
-                <p className="text-[10px] text-neutral-400 font-medium">
-                  {localStorage.getItem('userRole') || 'Admin'}
-                </p>
-              </div>
+              👑
             </button>
 
+            {/* Owner Tooltip */}
+            <div
+              role="tooltip"
+              className="pointer-events-none absolute left-[calc(100%+14px)] top-1/2 -translate-y-1/2 z-50 flex flex-col whitespace-nowrap rounded-xl border border-white/[0.1] bg-[#0E1116]/95 px-3 py-1.5 text-xs shadow-[0_12px_28px_rgba(0,0,0,0.65)] backdrop-blur-xl opacity-0 scale-95 transition-all duration-[180ms] ease-out group-hover/owner:opacity-100 group-hover/owner:scale-100 group-focus-visible/owner:opacity-100 group-focus-visible/owner:scale-100"
+            >
+              <span className="font-bold text-white flex items-center gap-1.5">
+                <span className="text-[#F5B82E]">👑</span> {userName}
+              </span>
+              <span className="text-[10px] text-neutral-400 capitalize">{userRole}</span>
+              <span className="absolute -left-1 top-1/2 -translate-y-1/2 h-2 w-2 rotate-45 border-l border-b border-white/[0.1] bg-[#0E1116]" />
+            </div>
+          </div>
+
+          {/* Quick Sign Out Action */}
+          <div className="relative group/logout flex items-center justify-center">
             <button
+              type="button"
               onClick={handleLogout}
-              className="flex lg:hidden lg:group-hover/sidebar:flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/10 text-neutral-400 hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-400 transition-all cursor-pointer"
-              title="Logout"
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-transparent text-white/50 hover:text-red-400 hover:bg-red-500/10 hover:border-red-500/20 active:scale-95 transition-all duration-[180ms] ease-out cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+              aria-label="Sign Out"
             >
               <LogOutIcon className="h-4 w-4" />
             </button>
+
+            {/* Sign Out Tooltip */}
+            <div
+              role="tooltip"
+              className="pointer-events-none absolute left-[calc(100%+14px)] top-1/2 -translate-y-1/2 z-50 flex items-center whitespace-nowrap rounded-xl border border-white/[0.1] bg-[#0E1116]/95 px-3 py-1.5 text-xs font-semibold text-red-400 shadow-[0_12px_28px_rgba(0,0,0,0.65)] backdrop-blur-xl opacity-0 scale-95 transition-all duration-[180ms] ease-out group-hover/logout:opacity-100 group-hover/logout:scale-100 group-focus-visible/logout:opacity-100 group-focus-visible/logout:scale-100"
+            >
+              <span>Sign Out</span>
+              <span className="absolute -left-1 top-1/2 -translate-y-1/2 h-2 w-2 rotate-45 border-l border-b border-white/[0.1] bg-[#0E1116]" />
+            </div>
           </div>
+        </div>
+      </aside>
+
+      {/* ==============================================================
+          MOBILE: Compact Liquid Glass Drawer (Screens < lg)
+          ============================================================== */}
+      <aside
+        className={`lg:hidden fixed inset-y-3 left-3 z-[60] w-64 flex flex-col rounded-[24px] border border-white/[0.08] text-neutral-100 p-4 transition-transform duration-300 ease-out select-none shadow-[0_24px_60px_rgba(0,0,0,0.85)] ${
+          open ? 'translate-x-0' : '-translate-x-[calc(100%+16px)]'
+        }`}
+        style={{
+          backgroundColor: 'rgba(14, 17, 22, 0.92)',
+          backdropFilter: 'blur(24px) saturate(140%)',
+          WebkitBackdropFilter: 'blur(24px) saturate(140%)'
+        }}
+        aria-label="Mobile Navigation Drawer"
+      >
+        {/* Mobile Header: Logo, Brand & Close Button */}
+        <div className="flex items-center justify-between border-b border-white/[0.08] pb-3 shrink-0">
+          <NavLink
+            to="/"
+            onClick={onClose}
+            className="flex items-center gap-2.5 focus:outline-none"
+          >
+            <img
+              src="/sidebar-logo.png"
+              alt="SGSP Logo"
+              className="h-[36px] w-[36px] object-contain drop-shadow-[0_2px_8px_rgba(245,184,46,0.45)] select-none"
+            />
+            <div className="leading-tight">
+              <p className="text-sm font-black tracking-[0.2em]">
+                <span className="text-white">SG</span>
+                <span className="text-[#F5B82E]">SP</span>
+              </p>
+              <p className="text-[8px] font-bold uppercase tracking-[0.16em] text-neutral-400">
+                Logistics Command
+              </p>
+            </div>
+          </NavLink>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.1] bg-white/[0.04] text-neutral-400 hover:text-white hover:bg-white/[0.1] transition-all cursor-pointer"
+            aria-label="Close navigation"
+          >
+            <XIcon className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Mobile Navigation List */}
+        <div className="flex-1 overflow-y-auto space-y-4 py-3 ti-scroll">
+          {navSections.map((section) => (
+            <div key={section.id} className="space-y-1">
+              <p className="px-2 text-[10px] font-bold tracking-widest text-neutral-500 uppercase">
+                {section.title}
+              </p>
+              <div className="space-y-1">
+                {section.items.map((item) => {
+                  const Icon = item.icon;
+                  const badgeNum =
+                    item.badgeKey === 'loading'
+                      ? loadingCount
+                      : item.badgeKey === 'orders'
+                      ? newOrdersCount
+                      : 0;
+
+                  return (
+                    <NavLink
+                      key={item.to}
+                      to={item.to}
+                      end={item.to === '/'}
+                      onClick={onClose}
+                      className={({ isActive }) =>
+                        `flex items-center justify-between h-11 px-3 rounded-xl transition-all duration-[180ms] ${
+                          isActive
+                            ? 'bg-[#F5B82E]/15 border border-[#F5B82E]/35 text-[#F5B82E] font-bold shadow-[0_0_14px_rgba(245,184,46,0.2)]'
+                            : 'text-white/65 hover:text-white hover:bg-white/[0.06] border border-transparent font-medium'
+                        }`
+                      }
+                    >
+                      <div className="flex items-center gap-3">
+                        <Icon className="h-5 w-5 shrink-0" strokeWidth={1.8} />
+                        <span className="text-xs">{item.label}</span>
+                      </div>
+                      {badgeNum > 0 && (
+                        <span className="rounded-full bg-[#F5B82E]/20 px-2 py-0.5 text-[10px] font-bold text-[#F5B82E] border border-[#F5B82E]/30">
+                          {badgeNum}
+                        </span>
+                      )}
+                    </NavLink>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Mobile Footer: Crown Profile & Sign Out */}
+        <div className="border-t border-white/[0.08] pt-3 shrink-0 flex items-center justify-between">
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              setOwnerModalOpen(true);
+            }}
+            className="flex items-center gap-2.5 p-1 rounded-xl hover:bg-white/[0.06] transition-all text-left"
+          >
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/[0.06] border border-white/[0.1] text-sm text-[#F5B82E]">
+              👑
+            </div>
+            <div className="leading-tight">
+              <p className="text-xs font-bold text-white truncate max-w-[120px]">{userName}</p>
+              <p className="text-[10px] text-neutral-400 capitalize">{userRole}</p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.08] text-white/50 hover:text-red-400 hover:bg-red-500/10 hover:border-red-500/20 transition-all"
+            title="Sign Out"
+          >
+            <LogOutIcon className="h-4 w-4" />
+          </button>
         </div>
       </aside>
 

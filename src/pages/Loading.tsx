@@ -27,7 +27,8 @@ import {
   TrendingUpIcon,
   ZapIcon,
   ClockIcon,
-  ShoppingBagIcon
+  ShoppingBagIcon,
+  WalletIcon
 } from 'lucide-react';
 import { useOrders } from '../store/OrdersContext';
 import { PageHeader } from '../components/layout/PageHeader';
@@ -45,6 +46,10 @@ interface StoneSpecItem {
   finish: Finish;
   pieces: number;
   ratePerSqft: number; // Ramapuram Quarry Base Purchase Rate
+  orderId?: string;
+  orderCode?: string;
+  buyerName?: string;
+  district?: string;
 }
 
 interface QuarryLoadingBlock {
@@ -185,10 +190,17 @@ export function Loading() {
     return unloadingParties.find((p) => p.id === currentTrip.unloadingPartyId) || null;
   }, [unloadingParties, currentTrip]);
 
-  const currentOrder = useMemo(() => {
-    if (!currentTrip || !currentTrip.orderId) return null;
-    return orders.find((o) => o.id === currentTrip.orderId) || null;
+  const currentOrders = useMemo(() => {
+    if (!currentTrip) return [];
+    const ids = currentTrip.orderIds && currentTrip.orderIds.length > 0
+      ? currentTrip.orderIds
+      : currentTrip.orderId
+      ? [currentTrip.orderId]
+      : [];
+    return orders.filter((o) => ids.includes(o.id));
   }, [orders, currentTrip]);
+
+  const currentOrder = currentOrders[0] || null;
 
   // Multi-Quarry Loading State
   const [quarryStops, setQuarryStops] = useState<QuarryLoadingBlock[]>([]);
@@ -224,10 +236,48 @@ export function Loading() {
       ])
     ).filter(Boolean);
 
-    if (partyIds.length > 0) {
+    if (partyIds.length > 0 && currentTrip.stoneLines.length > 0) {
       const stops: QuarryLoadingBlock[] = partyIds.map((pid, idx) => {
         const rawLines = (currentTrip.stoneLines || []).filter((l) => l.loadingPartyId === pid);
-        const lines: StoneSpecItem[] = rawLines.map((l) => normalizeStoneLineToRamapuram(l));
+        const lines: StoneSpecItem[] = rawLines.map((l) => {
+          const ord = orders.find((o) => o.id === l.orderId) || currentOrder;
+          const buyer = ord ? unloadingParties.find((up) => up.id === ord.unloadingPartyId) : null;
+          return {
+            ...normalizeStoneLineToRamapuram(l),
+            orderId: l.orderId || ord?.id,
+            orderCode: l.orderCode || ord?.code,
+            buyerName: buyer?.name,
+            district: ord?.district
+          };
+        });
+
+        // Also ensure any order from currentOrders not yet present is merged in
+        const existingOrderIds = new Set(rawLines.map((l) => l.orderId).filter(Boolean));
+        currentOrders.forEach((missingOrd) => {
+          if (!existingOrderIds.has(missingOrd.id)) {
+            const buyer = unloadingParties.find((up) => up.id === missingOrd.unloadingPartyId);
+            const stop = currentTrip.dropStops?.find((s) => s.orderId === missingOrd.id);
+            const targetSqft = stop?.sqft ?? missingOrd.lines.reduce((s, l) => s + (l.sqft || (l.sqftPerPiece || 4) * l.pieces), 0);
+            let remCap = targetSqft;
+
+            missingOrd.lines.forEach((orderLine) => {
+              if (remCap <= 0 && targetSqft > 0) return;
+              const spp = orderLine.sqftPerPiece || 4;
+              const maxPcs = Math.floor(remCap / spp);
+              const takePcs = stop ? Math.min(orderLine.pieces, Math.max(1, maxPcs)) : orderLine.pieces;
+              if (takePcs > 0) {
+                lines.push({
+                  ...normalizeStoneLineToRamapuram({ ...orderLine, pieces: takePcs }),
+                  orderId: missingOrd.id,
+                  orderCode: missingOrd.code,
+                  buyerName: buyer?.name || 'Buyer',
+                  district: missingOrd.district
+                });
+                remCap -= takePcs * spp;
+              }
+            });
+          }
+        });
 
         const hamaliWorker = (currentTrip.workerPayments || []).find(
           (w) => w.loadingPartyId === pid && (w.type === 'hamali' || !w.type || w.note?.toLowerCase().includes('hamali') || w.note?.toLowerCase().includes('labour') || w.note?.toLowerCase().includes('coolie'))
@@ -267,20 +317,52 @@ export function Loading() {
       });
 
       setQuarryStops(stops);
-    } else if (currentOrder && currentOrder.lines && currentOrder.lines.length > 0) {
-      // 2. Pre-fill from the assigned order's stone requirements using Ramapuram purchase rates!
-      const lines: StoneSpecItem[] = currentOrder.lines.map((orderLine) =>
-        normalizeStoneLineToRamapuram(orderLine)
-      );
+    } else if (currentOrders.length > 0) {
+      // 2. Pre-fill from ALL assigned orders (handling multi-order / consolidated loads)!
+      const allLines: StoneSpecItem[] = [];
 
-      const totalPcs = lines.reduce((s, l) => s + (l.pieces || 0), 0);
+      currentOrders.forEach((ord) => {
+        const buyer = unloadingParties.find((up) => up.id === ord.unloadingPartyId);
+        const stop = currentTrip.dropStops?.find((s) => s.orderId === ord.id);
+        const targetSqft = stop?.sqft ?? ord.lines.reduce((s, l) => s + (l.sqft || (l.sqftPerPiece || 4) * l.pieces), 0);
+        let remCap = targetSqft;
+
+        ord.lines.forEach((orderLine) => {
+          if (remCap <= 0 && targetSqft > 0) return;
+          const spp = orderLine.sqftPerPiece || 4;
+          const maxPcs = Math.floor(remCap / spp);
+          const takePcs = stop ? Math.min(orderLine.pieces, Math.max(1, maxPcs)) : orderLine.pieces;
+
+          if (takePcs > 0) {
+            allLines.push({
+              ...normalizeStoneLineToRamapuram({ ...orderLine, pieces: takePcs }),
+              orderId: ord.id,
+              orderCode: ord.code,
+              buyerName: buyer?.name || 'Buyer',
+              district: ord.district
+            });
+            remCap -= takePcs * spp;
+          }
+        });
+      });
+
+      const totalPcs = allLines.reduce((s, l) => s + (l.pieces || 0), 0);
       const defaultRatePerStone = 5;
 
       setQuarryStops([
         {
           id: `quarry-stop-order-${Date.now()}`,
           loadingPartyId: defaultPartyId,
-          stoneLines: lines,
+          stoneLines: allLines.length > 0 ? allLines : [
+            {
+              id: `line-${Date.now()}-0`,
+              size: '2x2',
+              thickness: '40mm',
+              finish: 'polish',
+              pieces: 50,
+              ratePerSqft: getRamapuramRate('2x2', '40mm', 'polish')
+            }
+          ],
           hamaliAmount: totalPcs * defaultRatePerStone,
           hamaliRatePerStone: defaultRatePerStone,
           hamaliCalculationMode: 'per_stone',
@@ -578,6 +660,7 @@ export function Loading() {
       quarryStops.forEach((q, qIdx) => {
         q.stoneLines.forEach((line, lIdx) => {
           const sqftFactor = getSqftFromSize(line.size);
+          const ord = orders.find(o => o.id === line.orderId) || currentOrder;
           formattedStoneLines.push({
             id: `sl-${q.loadingPartyId}-${qIdx}-${lIdx}-${Date.now()}`,
             loadingPartyId: q.loadingPartyId,
@@ -586,7 +669,10 @@ export function Loading() {
             finish: line.finish,
             sqftPerPiece: sqftFactor,
             pieces: Number(line.pieces) || 0,
-            ratePerSqft: Number(line.ratePerSqft) || getRamapuramRate(line.size, line.thickness, line.finish)
+            ratePerSqft: Number(line.ratePerSqft) || getRamapuramRate(line.size, line.thickness, line.finish),
+            orderId: line.orderId || ord?.id || currentTrip.orderId,
+            orderCode: line.orderCode || ord?.code,
+            unloadingPartyId: ord?.unloadingPartyId || currentTrip.unloadingPartyId
           });
         });
 
@@ -803,7 +889,7 @@ export function Loading() {
 
                       {/* Selected Fleet Information Showcase Card */}
                       {currentTrip ? (
-                              <div className="mt-4 sm:mt-5 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4 rounded-xl border border-ink-700/80 bg-ink-950/60 p-3 sm:p-4">
+                              <div className="mt-4 sm:mt-5 grid grid-cols-2 gap-3 sm:gap-4 sm:grid-cols-3 lg:grid-cols-5 rounded-xl border border-ink-700/80 bg-ink-950/60 p-3 sm:p-4">
                                 <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
                                   <div className="flex h-9 w-9 sm:h-11 sm:w-11 shrink-0 items-center justify-center rounded-xl bg-gold/15 border border-gold/30 text-gold shadow-sm">
                                     <TruckIcon className="h-5 w-5 sm:h-6 sm:w-6" />
@@ -854,6 +940,23 @@ export function Loading() {
                                                                 </p>
                                                               </div>
                                                           </div>
+
+                                                              <div className="flex items-center gap-2.5 sm:gap-3 border-t sm:border-t-0 sm:border-l border-ink-800 pt-2.5 sm:pt-0 sm:pl-4 min-w-0">
+                                                                <div className="flex h-9 w-9 sm:h-11 sm:w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 shadow-sm">
+                                                                  <WalletIcon className="h-5 w-5 sm:h-6 sm:w-6" />
+                                                                </div>
+                                                                <div className="min-w-0">
+                                                                  <span className="text-[9.5px] sm:text-[10px] uppercase tracking-wider text-emerald-400 font-bold block truncate">
+                                                                    Advance for Trip
+                                                                  </span>
+                                                                  <p className="text-xs sm:text-sm font-black text-emerald-300 font-mono tracking-wide truncate">
+                                                                    {formatINR(currentTrip.driverOpeningBalance || 0)}
+                                                                  </p>
+                                                                  <p className="text-[9.5px] sm:text-[10px] text-neutral-400 truncate">
+                                                                    Before departure
+                                                                  </p>
+                                                                </div>
+                                                              </div>
 
                                                               <div className="flex items-center gap-2.5 sm:gap-3 border-t sm:border-t-0 lg:border-l border-ink-800 pt-2.5 sm:pt-0 lg:pl-4 min-w-0">
                                                                 <div className="flex h-9 w-9 sm:h-11 sm:w-11 shrink-0 items-center justify-center rounded-xl bg-purple-500/15 border border-purple-500/30 text-purple-400 shadow-sm">
@@ -952,6 +1055,50 @@ export function Loading() {
                                                                     />
                                                                   </div>
                                                                 </Card>
+
+                                                                {/* Consolidated Multi-Order Consignments Banner */}
+                                                                {(currentOrders.length > 1 || currentTrip?.isConsolidated) && (
+                                                                  <div className="rounded-2xl border border-emerald-500/30 bg-gradient-to-r from-emerald-500/15 via-[#0A1218] to-emerald-500/5 p-4 backdrop-blur-xl shadow-lg space-y-2">
+                                                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                                                      <div className="flex items-center gap-2">
+                                                                        <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400 bg-emerald-500/20 border border-emerald-500/30 px-2 py-0.5 rounded-full">
+                                                                          Consolidated Multi-Order Load ({currentOrders.length} Orders Merged)
+                                                                        </span>
+                                                                        <span className="text-xs text-neutral-300">
+                                                                          Pieces from both consignments are loaded into this single fleet:
+                                                                        </span>
+                                                                      </div>
+                                                                      <span className="text-xs font-mono font-bold text-emerald-400">
+                                                                        {totals.totalSqft.toLocaleString('en-IN')} sq.ft combined
+                                                                      </span>
+                                                                    </div>
+                                                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                                                                      {currentOrders.map((ord, idx) => {
+                                                                        const b = unloadingParties.find((up) => up.id === ord.unloadingPartyId);
+                                                                        const stop = currentTrip?.dropStops?.find((s) => s.orderId === ord.id);
+                                                                        const stopSqft = stop?.sqft ?? ord.lines.reduce((s, l) => s + (l.sqft || (l.sqftPerPiece || 4) * l.pieces), 0);
+                                                                        const stopPieces = stop?.pieces ?? ord.lines.reduce((s, l) => s + l.pieces, 0);
+                                                                        return (
+                                                                          <div key={ord.id} className="flex items-center justify-between p-2.5 rounded-xl bg-ink-900/80 border border-ink-750 text-xs">
+                                                                            <div className="flex items-center gap-2">
+                                                                              <span className="flex h-5 w-5 items-center justify-center rounded-lg bg-gold/20 text-gold text-[10px] font-black">
+                                                                                #{idx + 1}
+                                                                              </span>
+                                                                              <div>
+                                                                                <p className="font-bold text-white font-mono">#{ord.code} · <span className="text-gold font-sans">{b?.name || 'Buyer'}</span></p>
+                                                                                <p className="text-[10px] text-neutral-400">{ord.district} · Destination Drop</p>
+                                                                              </div>
+                                                                            </div>
+                                                                            <div className="text-right">
+                                                                              <p className="font-bold text-emerald-300 font-mono">{stopSqft.toLocaleString('en-IN')} sqft</p>
+                                                                              <p className="text-[10px] text-neutral-400 font-mono">{stopPieces} pieces</p>
+                                                                            </div>
+                                                                          </div>
+                                                                        );
+                                                                      })}
+                                                                    </div>
+                                                                  </div>
+                                                                )}
 
                                                                 {/* Step 2: Multi-Quarry Stone Loading Blocks */}
                                                                 <div className="space-y-6">
@@ -1100,21 +1247,28 @@ export function Loading() {
 
                                                                                     return (
                                                                                       <tr key={line.id} className="hover:bg-white/[0.02] transition-colors">
-                                                                                        {/* Size */}
+                                                                                        {/* Size & Order Tag */}
                                                                                         <td className="px-3 py-2.5">
-                                                                                          <select
-                                                                                            value={line.size}
-                                                                                            onChange={(e) =>
-                                                                                              handleUpdateStoneLine(quarryStop.id, line.id, { size: e.target.value })
-                                                                                            }
-                                                                                            className="w-20 rounded-lg border border-ink-700 bg-ink-900 px-2 py-1.5 text-xs font-semibold text-white focus:border-gold focus:outline-none"
-                                                                                          >
-                                                                                            {standardSizes.map((s) => (
-                                                                                              <option key={s} value={s}>
-                                                                                                {s}
-                                                                                              </option>
-                                                                                            ))}
-                                                                                          </select>
+                                                                                          <div className="flex flex-col gap-1">
+                                                                                            <select
+                                                                                              value={line.size}
+                                                                                              onChange={(e) =>
+                                                                                                handleUpdateStoneLine(quarryStop.id, line.id, { size: e.target.value })
+                                                                                              }
+                                                                                              className="w-20 rounded-lg border border-ink-700 bg-ink-900 px-2 py-1.5 text-xs font-semibold text-white focus:border-gold focus:outline-none"
+                                                                                            >
+                                                                                              {standardSizes.map((s) => (
+                                                                                                <option key={s} value={s}>
+                                                                                                  {s}
+                                                                                                </option>
+                                                                                              ))}
+                                                                                            </select>
+                                                                                            {line.orderCode && (
+                                                                                              <span className="inline-flex items-center gap-1 rounded bg-gold/15 border border-gold/30 px-1.5 py-0.5 text-[9px] font-mono text-gold font-bold w-fit">
+                                                                                                #{line.orderCode} · {line.buyerName || 'Buyer'}
+                                                                                              </span>
+                                                                                            )}
+                                                                                          </div>
                                                                                         </td>
 
                                                                                         {/* Thickness */}

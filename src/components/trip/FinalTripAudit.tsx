@@ -1,15 +1,15 @@
 import React, { useState } from 'react';
-import { 
-  ShieldCheck, 
-  CheckSquare, 
-  Square, 
-  CheckCircle2, 
-  AlertTriangle, 
-  TrendingUp, 
-  Truck, 
-  ArrowRight, 
-  Scale, 
-  DollarSign, 
+import {
+  ShieldCheck,
+  CheckSquare,
+  Square,
+  CheckCircle2,
+  AlertTriangle,
+  TrendingUp,
+  Truck,
+  ArrowRight,
+  Scale,
+  DollarSign,
   FileText,
   Lock,
   Sparkles,
@@ -59,7 +59,7 @@ export function FinalTripAudit({
   const buyerDistrict = dest?.district;
 
   const outboundRevenue = (trip.stoneLines || []).reduce((sum, line) => {
-    const matchRate = districtRates.find(r => 
+    const matchRate = districtRates.find(r =>
       r.district === buyerDistrict &&
       r.size === line.size &&
       r.thickness === line.thickness &&
@@ -126,8 +126,8 @@ export function FinalTripAudit({
   const actualCashHandedToOwner = driverSettlementType === 'handed_over'
     ? Math.max(0, netDriverCashInHand)
     : driverSettlementType === 'partial_handover'
-    ? Math.min(Math.max(0, Number(driverCashHandedToOwnerInput) || 0), Math.max(0, netDriverCashInHand))
-    : 0;
+      ? Math.min(Math.max(0, Number(driverCashHandedToOwnerInput) || 0), Math.max(0, netDriverCashInHand))
+      : 0;
 
   const finalDriverClosingBalanceForwarded = driverSettlementType === 'carry_forward'
     ? netDriverCashInHand
@@ -343,9 +343,8 @@ export function FinalTripAudit({
             <span className="text-xs font-black uppercase text-cyan-400 tracking-wider">
               02. Return Leg
             </span>
-            <span className={`text-[10px] uppercase font-bold font-mono px-2 py-0.5 rounded ${
-              isSand ? 'bg-orange-500/10 text-orange-300 border border-orange-500/30' : 'bg-blue-500/10 text-blue-300 border border-blue-500/30'
-            }`}>
+            <span className={`text-[10px] uppercase font-bold font-mono px-2 py-0.5 rounded ${isSand ? 'bg-orange-500/10 text-orange-300 border border-orange-500/30' : 'bg-blue-500/10 text-blue-300 border border-blue-500/30'
+              }`}>
               {isSand ? 'Sand Return' : 'Direct Return'}
             </span>
           </div>
@@ -373,9 +372,8 @@ export function FinalTripAudit({
                 </div>
                 <div className="flex justify-between text-neutral-400">
                   <span>Weight Difference:</span>
-                  <span className={`font-mono font-bold ${
-                    (trip.returnSandUnload?.weightDifferenceTons || 0) > 0 ? 'text-amber-400' : 'text-emerald-400'
-                  }`}>
+                  <span className={`font-mono font-bold ${(trip.returnSandUnload?.weightDifferenceTons || 0) > 0 ? 'text-amber-400' : 'text-emerald-400'
+                    }`}>
                     {(trip.returnSandUnload?.weightDifferenceTons || 0) > 0
                       ? `− ${trip.returnSandUnload?.weightDifferenceTons} Ton`
                       : '0.00 Ton (Exact)'}
@@ -477,12 +475,12 @@ export function FinalTripAudit({
             <h4 className="text-sm font-black uppercase tracking-wider text-white flex items-center gap-2">
               <span>Driver Cash Settlement &amp; Balance Rollover</span>
               <span className="text-[10px] font-mono text-blue-300 bg-blue-500/20 border border-blue-500/40 px-2 py-0.5 rounded">
-                Next Trip Carry-Forward
+                Advance for Next Trip
               </span>
             </h4>
           </div>
           <span className="text-[11px] text-neutral-400">
-            Reconcile whether cash is handed over to owner or carried forward to next trip
+            Reconcile whether cash is handed over to owner or carried forward as advance for next trip
           </span>
         </div>
 
@@ -490,12 +488,12 @@ export function FinalTripAudit({
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
           <div className="rounded-lg border border-white/10 bg-ink-900/80 p-3 space-y-1">
             <span className="text-[9px] uppercase font-bold text-neutral-400 block">
-              1. Opening Float from Prior Trip
+              1. Advance from Prior Trip
             </span>
             <span className="font-mono text-base font-black text-white block">
               {formatINR(driverOpeningBalance)}
             </span>
-            <span className="text-[9.5px] text-neutral-500">Brought forward balance</span>
+            <span className="text-[9.5px] text-neutral-500">Opening advance balance</span>
           </div>
 
           <div className="rounded-lg border border-emerald-500/20 bg-emerald-950/20 p-3 space-y-1">
@@ -537,11 +535,10 @@ export function FinalTripAudit({
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
             <label
-              className={`flex items-start gap-2.5 p-3 rounded-xl border transition-all cursor-pointer ${
-                driverSettlementType === 'carry_forward'
-                  ? 'bg-blue-950/40 border-blue-400 text-white shadow-md'
-                  : 'bg-ink-900/60 border-ink-800 text-neutral-400 hover:border-ink-600'
-              }`}
+              className={`flex items-start gap-2.5 p-3 rounded-xl border transition-all cursor-pointer ${driverSettlementType === 'carry_forward'
+                ? 'bg-blue-950/40 border-blue-400 text-white shadow-md'
+                : 'bg-ink-900/60 border-ink-800 text-neutral-400 hover:border-ink-600'
+                }`}
             >
               <input
                 type="radio"
@@ -553,20 +550,19 @@ export function FinalTripAudit({
               />
               <div>
                 <strong className="block text-white font-bold mb-0.5">
-                  🔄 Carry Forward to Next Trip (Standard)
+                  🔄 Advance for Next Trip (Carried Forward)
                 </strong>
                 <span className="text-[10px] text-neutral-400 block leading-tight">
-                  Driver does not hand over cash; full balance ({formatINR(netDriverCashInHand)}) rolls forward as starting float for next trip.
+                  Driver does not hand over cash; full balance ({formatINR(netDriverCashInHand)}) rolls forward as advance for next trip.
                 </span>
               </div>
             </label>
 
             <label
-              className={`flex items-start gap-2.5 p-3 rounded-xl border transition-all cursor-pointer ${
-                driverSettlementType === 'handed_over'
-                  ? 'bg-emerald-950/40 border-emerald-400 text-white shadow-md'
-                  : 'bg-ink-900/60 border-ink-800 text-neutral-400 hover:border-ink-600'
-              }`}
+              className={`flex items-start gap-2.5 p-3 rounded-xl border transition-all cursor-pointer ${driverSettlementType === 'handed_over'
+                ? 'bg-emerald-950/40 border-emerald-400 text-white shadow-md'
+                : 'bg-ink-900/60 border-ink-800 text-neutral-400 hover:border-ink-600'
+                }`}
             >
               <input
                 type="radio"
@@ -581,17 +577,16 @@ export function FinalTripAudit({
                   💵 Cash Handed Over to Owner
                 </strong>
                 <span className="text-[10px] text-neutral-400 block leading-tight">
-                  Driver physically deposits/hands full remaining amount ({formatINR(netDriverCashInHand)}) to owner. Next trip float starts at ₹0.
+                  Driver physically deposits/hands full remaining amount ({formatINR(netDriverCashInHand)}) to owner. Next trip advance starts at ₹0.
                 </span>
               </div>
             </label>
 
             <label
-              className={`flex items-start gap-2.5 p-3 rounded-xl border transition-all cursor-pointer ${
-                driverSettlementType === 'partial_handover'
-                  ? 'bg-amber-950/40 border-amber-400 text-white shadow-md'
-                  : 'bg-ink-900/60 border-ink-800 text-neutral-400 hover:border-ink-600'
-              }`}
+              className={`flex items-start gap-2.5 p-3 rounded-xl border transition-all cursor-pointer ${driverSettlementType === 'partial_handover'
+                ? 'bg-amber-950/40 border-amber-400 text-white shadow-md'
+                : 'bg-ink-900/60 border-ink-800 text-neutral-400 hover:border-ink-600'
+                }`}
             >
               <input
                 type="radio"
@@ -603,10 +598,10 @@ export function FinalTripAudit({
               />
               <div>
                 <strong className="block text-white font-bold mb-0.5">
-                  ✂ Partial Handover &amp; Roll Remainder
+                  ✂ Partial Handover &amp; Advance Remainder
                 </strong>
                 <span className="text-[10px] text-neutral-400 block leading-tight">
-                  Driver hands over a specific amount and carries the remainder into the next trip.
+                  Driver hands over a specific amount and carries the remainder as advance into next trip.
                 </span>
               </div>
             </label>
@@ -629,14 +624,14 @@ export function FinalTripAudit({
                 />
               </div>
               <div className="text-neutral-400">
-                Remaining to Carry Forward: <strong className="font-mono text-gold">{formatINR(finalDriverClosingBalanceForwarded)}</strong>
+                Advance for Next Trip: <strong className="font-mono text-gold">{formatINR(finalDriverClosingBalanceForwarded)}</strong>
               </div>
             </div>
           )}
 
           {/* Status summary pill */}
           <div className="pt-1 flex items-center justify-between text-xs font-mono">
-            <span className="text-neutral-400">Balance to Forward into Next Trip:</span>
+            <span className="text-neutral-400">Advance for Next Trip:</span>
             <span className="font-black text-gold text-sm">
               {formatINR(finalDriverClosingBalanceForwarded)}
             </span>
@@ -675,9 +670,9 @@ export function FinalTripAudit({
             { key: 'sandOrDirectVerified' as const, label: isSand ? '05. Sand loading verified (Mangalore/Kanaya)' : '05. Direct return verified (No cargo)' },
             ...(isSand
               ? [
-                  { key: 'ltUnloadingVerified' as const, label: '06. L&T Factory sand unloading verified' },
-                  { key: 'weightDifferenceReviewed' as const, label: '07. Loaded vs Received weight diff reviewed' }
-                ]
+                { key: 'ltUnloadingVerified' as const, label: '06. L&T Factory sand unloading verified' },
+                { key: 'weightDifferenceReviewed' as const, label: '07. Loaded vs Received weight diff reviewed' }
+              ]
               : []),
             { key: 'labourHamaliVerified' as const, label: '08. Labour / Hamali wages verified' },
             { key: 'mamuluVerified' as const, label: '09. Mamulu / police / local charges verified' },
@@ -691,11 +686,10 @@ export function FinalTripAudit({
               <div
                 key={item.key}
                 onClick={() => toggleCheck(item.key)}
-                className={`flex items-center gap-2.5 p-2.5 rounded-lg border transition-all cursor-pointer select-none ${
-                  isChecked
-                    ? 'bg-emerald-950/20 border-emerald-500/30 text-emerald-200'
-                    : 'bg-ink-900/60 border-ink-800 text-neutral-400 hover:border-ink-600'
-                }`}
+                className={`flex items-center gap-2.5 p-2.5 rounded-lg border transition-all cursor-pointer select-none ${isChecked
+                  ? 'bg-emerald-950/20 border-emerald-500/30 text-emerald-200'
+                  : 'bg-ink-900/60 border-ink-800 text-neutral-400 hover:border-ink-600'
+                  }`}
               >
                 {isChecked ? (
                   <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
@@ -763,11 +757,10 @@ export function FinalTripAudit({
             type="button"
             disabled={disabled || !isAllVerified || isSubmitting}
             onClick={() => setIsCompletionModalOpen(true)}
-            className={`flex items-center gap-2 rounded-xl px-7 py-3 text-xs font-black transition-all shadow-xl ${
-              isAllVerified
-                ? 'bg-gradient-to-r from-gold via-gold-400 to-amber-500 text-ink-950 hover:scale-105 cursor-pointer'
-                : 'bg-ink-800 text-neutral-500 cursor-not-allowed opacity-50 border border-ink-700'
-            }`}
+            className={`flex items-center gap-2 rounded-xl px-7 py-3 text-xs font-black transition-all shadow-xl ${isAllVerified
+              ? 'bg-gradient-to-r from-gold via-gold-400 to-amber-500 text-ink-950 hover:scale-105 cursor-pointer'
+              : 'bg-ink-800 text-neutral-500 cursor-not-allowed opacity-50 border border-ink-700'
+              }`}
           >
             <ShieldCheck className="h-4 w-4" />
             <span>Complete Round Trip</span>

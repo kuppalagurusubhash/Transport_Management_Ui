@@ -17,7 +17,8 @@ import {
   TruckIcon,
   ArrowRightIcon,
   CheckCircle2Icon,
-  PrinterIcon
+  PrinterIcon,
+  ScanLineIcon
 } from 'lucide-react';
 import { formatINR } from '../utils/helpers';
 import {
@@ -59,6 +60,7 @@ import { ReturnUnloadingForm } from '../components/trip/ReturnUnloadingForm';
 import { DirectReturnForm } from '../components/trip/DirectReturnForm';
 import { VehicleReturnForm } from '../components/trip/VehicleReturnForm';
 import { FinalTripAudit } from '../components/trip/FinalTripAudit';
+import { PaperExpenseScannerModal } from '../components/ui/PaperExpenseScannerModal';
 import { TripPdfReportModal } from '../components/trip/TripPdfReportModal';
 import { MultiQuarryLoadingCard } from '../components/trip/MultiQuarryLoadingCard';
 import { MultiPartyUnloadingCard } from '../components/trip/MultiPartyUnloadingCard';
@@ -76,6 +78,7 @@ export function TripDetail() {
   const [error, setError] = useState<string | null>(null);
   const [savingExpense, setSavingExpense] = useState<string | null>(null);
   const [viewReceiptModalUrl, setViewReceiptModalUrl] = useState<string | null>(null);
+  const [isPaperScannerOpen, setIsPaperScannerOpen] = useState<boolean>(false);
 
   const [selectedLPId, setSelectedLPId] = useState<string>('');
   const [quarryAmountPaid, setQuarryAmountPaid] = useState<string>('');
@@ -418,11 +421,18 @@ export function TripDetail() {
     ])
   );
 
+  const isMultiDrop = !!trip.isConsolidated || (trip.dropStops && trip.dropStops.length > 1) || (trip.orderIds && trip.orderIds.length > 1);
+  const multiDropText = trip.dropStops && trip.dropStops.length > 0
+    ? trip.dropStops.map((s) => `${s.buyerName || s.district} (${s.sqft.toLocaleString('en-IN')} sqft)`).join(' + ')
+    : dest?.name
+    ? `${dest.name} · ${dest.district}`
+    : trip.unloadingPartyId;
+
   return (
     <div className="min-h-full">
       <PageHeader
         title={trip.code}
-        subtitle={`${trip.origin} → ${dest?.name ?? trip.unloadingPartyId} · ${dest?.district ?? ''}`}
+        subtitle={isMultiDrop ? `${trip.origin} → Multi-Drop Delivery: ${multiDropText}` : `${trip.origin} → ${dest?.name ?? trip.unloadingPartyId} · ${dest?.district ?? ''}`}
         action={<TripStatusBadge status={trip.status} />}
       />
 
@@ -472,30 +482,79 @@ export function TripDetail() {
                 </div>
               </div>
 
-                  {/* Assignment Cards (3-column compact strip on iPhone & Desktop) */}
-                  <div className="mb-5 sm:mb-6 grid grid-cols-3 gap-2 sm:gap-4">
+                  {/* Assignment Cards (4-column compact strip on iPhone & Desktop) */}
+                  <div className="mb-5 sm:mb-6 grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-4">
                     <Card className="p-2.5 sm:p-4 min-w-0">
                       <SectionLabel>Lorry</SectionLabel>
-                        <p className="mt-1 sm:mt-2 text-xs sm:text-sm font-semibold text-white truncate">
-                          {lorry?.plate ?? trip.lorryId}
-                        </p>
-                        <p className="text-[10px] sm:text-xs text-neutral-500 truncate">{lorry?.location ?? '—'}</p>
+                      <p className="mt-1 sm:mt-2 text-xs sm:text-sm font-semibold text-white truncate">
+                        {lorry?.plate ?? trip.lorryId}
+                      </p>
+                      <p className="text-[10px] sm:text-xs text-neutral-500 truncate">{lorry?.location ?? '—'}</p>
                     </Card>
-                      <Card className="p-2.5 sm:p-4 min-w-0">
-                        <SectionLabel>Driver</SectionLabel>
-                          <p className="mt-1 sm:mt-2 text-xs sm:text-sm font-semibold text-white truncate">
-                            {driver?.name ?? trip.driverId}
-                          </p>
-                          <p className="text-[10px] sm:text-xs text-neutral-500 truncate">{driver?.phone ?? '—'}</p>
-                      </Card>
-                        <Card className="p-2.5 sm:p-4 min-w-0">
-                          <SectionLabel>Buyer</SectionLabel>
-                            <p className="mt-1 sm:mt-2 text-xs sm:text-sm font-semibold text-white truncate">
-                              {dest?.name ?? trip.unloadingPartyId}
-                            </p>
-                            <p className="text-[10px] sm:text-xs text-neutral-500 truncate">{dest?.district ?? '—'}</p>
-                        </Card>
+                    <Card className="p-2.5 sm:p-4 min-w-0">
+                      <SectionLabel>Driver</SectionLabel>
+                      <p className="mt-1 sm:mt-2 text-xs sm:text-sm font-semibold text-white truncate">
+                        {driver?.name ?? trip.driverId}
+                      </p>
+                      <p className="text-[10px] sm:text-xs text-neutral-500 truncate">{driver?.phone ?? '—'}</p>
+                    </Card>
+                    <Card className="p-2.5 sm:p-4 min-w-0">
+                      <SectionLabel>Buyer</SectionLabel>
+                      <p className="mt-1 sm:mt-2 text-xs sm:text-sm font-semibold text-white truncate">
+                        {dest?.name ?? trip.unloadingPartyId}
+                      </p>
+                      <p className="text-[10px] sm:text-xs text-neutral-500 truncate">{dest?.district ?? '—'}</p>
+                    </Card>
+                    <Card className="p-2.5 sm:p-4 min-w-0 border-emerald-500/30 bg-emerald-950/15">
+                      <SectionLabel className="text-emerald-400">Advance for Trip</SectionLabel>
+                      <p className="mt-1 sm:mt-2 text-xs sm:text-sm font-black text-emerald-300 font-mono truncate">
+                        {formatINR(trip.driverOpeningBalance || trip.finalAudit?.driverOpeningBalance || 0)}
+                      </p>
+                      <p className="text-[10px] sm:text-xs text-neutral-400 truncate">
+                        {trip.driverClosingBalanceForwarded !== undefined && trip.driverClosingBalanceForwarded !== null
+                          ? `Next Trip Advance: ${formatINR(trip.driverClosingBalanceForwarded)}`
+                          : 'Carried forward for trip expenses'}
+                      </p>
+                    </Card>
+                  </div>
+
+                  {/* Multi-Drop Consignment Route Card */}
+                  {isMultiDrop && trip.dropStops && trip.dropStops.length > 0 && (
+                    <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 backdrop-blur-xl mb-6 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-black uppercase tracking-wider text-emerald-400 bg-emerald-500/20 border border-emerald-500/30 px-2 py-0.5 rounded-full">
+                            Consolidated Multi-Order Cargo ({trip.dropStops.length} Orders Merged)
+                          </span>
+                          <span className="text-xs text-neutral-300">
+                            Consignments loaded into this fleet:
+                          </span>
+                        </div>
+                        <span className="text-xs font-mono font-bold text-emerald-300">
+                          {trip.dropStops.reduce((s, stop) => s + stop.sqft, 0).toLocaleString('en-IN')} sq.ft total load
+                        </span>
                       </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {trip.dropStops.map((stop, idx) => (
+                          <div key={stop.orderId} className="flex items-center justify-between p-3 rounded-xl bg-ink-950/70 border border-ink-800 text-xs">
+                            <div className="flex items-center gap-2.5">
+                              <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-gold/20 text-gold text-xs font-black">
+                                #{idx + 1}
+                              </span>
+                              <div>
+                                <p className="font-bold text-white">Stop #{idx + 1}: <span className="text-gold">{stop.buyerName || 'Buyer'}</span></p>
+                                <p className="text-[10px] text-neutral-400">{stop.district} · Unloading Destination</p>
+                              </div>
+                            </div>
+                            <div className="text-right">
+                              <p className="font-bold text-emerald-400 font-mono">{stop.sqft.toLocaleString('en-IN')} sqft</p>
+                              <p className="text-[10px] text-neutral-400 font-mono">{stop.pieces} stones</p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                       {/* 1. Round-Trip Journey Timeline */}
                       <div className="mb-6">
@@ -795,12 +854,19 @@ export function TripDetail() {
                                         {lines.map((line) => (
                                           <tr key={line.id} className="border-t border-ink-800">
                                             <td className="px-4 py-3">
-                                              <span className="text-white">
-                                                {line.size} · {line.thickness}
-                                              </span>
-                                              <span className="ml-2 rounded bg-ink-800 px-1.5 py-0.5 text-[11px] capitalize text-neutral-400">
-                                                {line.finish}
-                                              </span>
+                                              <div className="flex items-center gap-2">
+                                                <span className="text-white font-medium">
+                                                  {line.size} · {line.thickness}
+                                                </span>
+                                                <span className="rounded bg-ink-800 px-1.5 py-0.5 text-[11px] capitalize text-neutral-400">
+                                                  {line.finish}
+                                                </span>
+                                                {line.orderCode && (
+                                                  <span className="rounded bg-gold/15 border border-gold/30 px-1.5 py-0.5 text-[10px] font-mono text-gold font-bold">
+                                                    #{line.orderCode}
+                                                  </span>
+                                                )}
+                                              </div>
                                             </td>
                                             <td className="px-4 py-3 font-mono text-xs text-neutral-400">
                                               {line.sqftPerPiece} sqft × {line.pieces} pcs ={' '}
@@ -823,7 +889,17 @@ export function TripDetail() {
 
                       {/* Expenses with review actions */}
                       <div className="mb-6">
-                        <SectionLabel>Expenses &amp; Maintenance</SectionLabel>
+                        <div className="flex items-center justify-between">
+                          <SectionLabel>Expenses &amp; Maintenance</SectionLabel>
+                          <button
+                            type="button"
+                            onClick={() => setIsPaperScannerOpen(true)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-gold/40 bg-gold/10 px-3 py-1.5 text-xs font-bold text-gold hover:bg-gold/20 transition-colors cursor-pointer"
+                          >
+                            <ScanLineIcon className="h-3.5 w-3.5" />
+                            <span>Scan Paper Slip</span>
+                          </button>
+                        </div>
                         <Card className="mt-4 overflow-hidden">
                           {trip.expenses.length === 0 ? (
                             <p className="px-4 py-6 text-center text-sm text-neutral-500">
@@ -1071,6 +1147,17 @@ export function TripDetail() {
                       onSuccess={fetchTrip}
                     />
                   )}
+
+                  {/* Paper Expense Scanner Modal */}
+                  <PaperExpenseScannerModal
+                    isOpen={isPaperScannerOpen}
+                    onClose={() => {
+                      setIsPaperScannerOpen(false);
+                      fetchTrip();
+                    }}
+                    initialLorryPlate={trip.lorryId}
+                    initialTripId={trip.id}
+                  />
 
                   {/* Full Trip PDF Report Modal */}
                   {isPdfModalOpen && (

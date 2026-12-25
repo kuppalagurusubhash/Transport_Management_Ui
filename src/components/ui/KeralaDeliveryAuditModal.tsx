@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import {
   XIcon,
@@ -28,11 +28,158 @@ export function KeralaDeliveryAuditModal({
   onClose,
   onSuccess
 }: KeralaDeliveryAuditModalProps) {
-  const { unloadingParties, districtRates, lorries, drivers, auditTripDelivery } = useOrders();
+  const { orders, unloadingParties, districtRates, lorries, drivers, auditTripDelivery } = useOrders();
 
   const lorry = lorries.find((l) => l.id === trip.lorryId || l.plate === trip.lorryId);
   const driver = drivers.find((d) => d.id === trip.driverId);
-  const currentBuyer = unloadingParties.find((up) => up.id === trip.unloadingPartyId);
+
+  // Identify specifically the particular buyer party (or parties) assigned to this trip
+  const relevantBuyers = useMemo(() => {
+    const candidatePartyIds = new Set<string>();
+    const candidateNames = new Set<string>();
+
+    if (trip.unloadingPartyId) {
+      candidatePartyIds.add(trip.unloadingPartyId);
+      candidateNames.add(trip.unloadingPartyId.trim().toLowerCase());
+    }
+
+    if (trip.unloadingPartyIds && Array.isArray(trip.unloadingPartyIds)) {
+      trip.unloadingPartyIds.forEach((id) => {
+        if (id) candidatePartyIds.add(id);
+      });
+    }
+
+    if (trip.dropStops && Array.isArray(trip.dropStops)) {
+      trip.dropStops.forEach((stop) => {
+        if (stop.unloadingPartyId) candidatePartyIds.add(stop.unloadingPartyId);
+        if (stop.buyerName) candidateNames.add(stop.buyerName.trim().toLowerCase());
+      });
+    }
+
+    if (trip.stoneLines && Array.isArray(trip.stoneLines)) {
+      trip.stoneLines.forEach((line) => {
+        if (line.unloadingPartyId) candidatePartyIds.add(line.unloadingPartyId);
+      });
+    }
+
+    // Match associated orders
+    const tripOrderKeys = new Set<string>();
+    if (trip.orderId) {
+      tripOrderKeys.add(trip.orderId);
+      tripOrderKeys.add(trip.orderId.toLowerCase());
+    }
+    if (trip.orderIds && Array.isArray(trip.orderIds)) {
+      trip.orderIds.forEach((oid) => {
+        if (oid) {
+          tripOrderKeys.add(oid);
+          tripOrderKeys.add(oid.toLowerCase());
+        }
+      });
+    }
+    if (trip.dropStops && Array.isArray(trip.dropStops)) {
+      trip.dropStops.forEach((s) => {
+        if (s.orderId) {
+          tripOrderKeys.add(s.orderId);
+          tripOrderKeys.add(s.orderId.toLowerCase());
+        }
+      });
+    }
+    if (trip.stoneLines && Array.isArray(trip.stoneLines)) {
+      trip.stoneLines.forEach((sl) => {
+        if (sl.orderId) {
+          tripOrderKeys.add(sl.orderId);
+          tripOrderKeys.add(sl.orderId.toLowerCase());
+        }
+        if (sl.orderCode) {
+          tripOrderKeys.add(sl.orderCode);
+          tripOrderKeys.add(sl.orderCode.toLowerCase());
+        }
+      });
+    }
+
+    (orders || []).forEach((ord) => {
+      const matchOrder =
+        tripOrderKeys.has(ord.id) ||
+        tripOrderKeys.has(ord.id.toLowerCase()) ||
+        tripOrderKeys.has(ord.code) ||
+        tripOrderKeys.has(ord.code.toLowerCase()) ||
+        ord.tripId === trip.id ||
+        ord.tripId === trip.code ||
+        (ord.tripIds && (ord.tripIds.includes(trip.id) || ord.tripIds.includes(trip.code)));
+
+      if (matchOrder && ord.unloadingPartyId) {
+        candidatePartyIds.add(ord.unloadingPartyId);
+      }
+    });
+
+    // Filter unloadingParties strictly to those identified for this trip
+    const matched = unloadingParties.filter(
+      (up) =>
+        candidatePartyIds.has(up.id) ||
+        candidateNames.has(up.id.toLowerCase()) ||
+        candidateNames.has(up.name.trim().toLowerCase())
+    );
+
+    if (matched.length > 0) {
+      return matched;
+    }
+
+    // Direct lookup by ID or name
+    if (trip.unloadingPartyId) {
+      const direct = unloadingParties.find(
+        (up) =>
+          up.id === trip.unloadingPartyId ||
+          up.name.trim().toLowerCase() === trip.unloadingPartyId.trim().toLowerCase()
+      );
+      if (direct) return [direct];
+    }
+
+    return unloadingParties;
+  }, [trip, orders, unloadingParties]);
+
+  // Initial primary party ID strictly defaulting to the trip's particular buyer
+  const initialPartyId = useMemo(() => {
+    if (trip.unloadingPartyId) {
+      const exists = relevantBuyers.find(
+        (b) => b.id === trip.unloadingPartyId || b.name.trim().toLowerCase() === trip.unloadingPartyId.trim().toLowerCase()
+      );
+      if (exists) return exists.id;
+    }
+    return relevantBuyers[0]?.id || trip.unloadingPartyId || '';
+  }, [trip.unloadingPartyId, relevantBuyers]);
+
+  // Form State
+  const [unloadingPartyId, setUnloadingPartyId] = useState<string>(initialPartyId);
+
+  // Selected buyer party resolved from active form state or fallback
+  const selectedBuyer = useMemo(() => {
+    const pId = unloadingPartyId || trip.unloadingPartyId;
+    if (pId) {
+      const match = unloadingParties.find(
+        (up) => up.id === pId || up.name.trim().toLowerCase() === pId.trim().toLowerCase()
+      );
+      if (match) return match;
+    }
+    return relevantBuyers[0] || null;
+  }, [unloadingPartyId, trip.unloadingPartyId, unloadingParties, relevantBuyers]);
+
+  const [unloadingLocation, setUnloadingLocation] = useState<string>(
+    trip.unloadingLocation || selectedBuyer?.district || relevantBuyers[0]?.district || 'Palakkad, Kerala'
+  );
+
+  // Ensure selection stays locked to the trip's particular buyer when data finishes loading
+  useEffect(() => {
+    if (relevantBuyers.length > 0) {
+      const isCurrentValid = relevantBuyers.some((b) => b.id === unloadingPartyId);
+      if (!isCurrentValid) {
+        const nextId = relevantBuyers[0].id;
+        setUnloadingPartyId(nextId);
+        if (!trip.unloadingLocation && relevantBuyers[0].district) {
+          setUnloadingLocation(relevantBuyers[0].district);
+        }
+      }
+    }
+  }, [relevantBuyers, unloadingPartyId, trip.unloadingLocation]);
 
   // Total loaded pieces & total sqft from stoneLines
   const totalLoadedPieces = useMemo(() => {
@@ -47,7 +194,7 @@ export function KeralaDeliveryAuditModal({
   }, [trip.stoneLines]);
 
   // Expected Bill Value based on Kerala District Selling Rate
-  const buyerDistrict = currentBuyer?.district || 'Palakkad';
+  const buyerDistrict = selectedBuyer?.district || 'Palakkad';
   const expectedBillValue = useMemo(() => {
     if (!trip.stoneLines || trip.stoneLines.length === 0) {
       return trip.amountPaid || 0;
@@ -65,11 +212,6 @@ export function KeralaDeliveryAuditModal({
     }, 0);
   }, [trip.stoneLines, districtRates, buyerDistrict, trip.amountPaid]);
 
-  // Form State
-  const [unloadingPartyId, setUnloadingPartyId] = useState<string>(trip.unloadingPartyId || '');
-  const [unloadingLocation, setUnloadingLocation] = useState<string>(
-    trip.unloadingLocation || currentBuyer?.district || 'Palakkad, Kerala'
-  );
   const [damagedPieces, setDamagedPieces] = useState<string>(
     trip.damagedPieces !== undefined ? String(trip.damagedPieces) : '0'
   );
@@ -129,8 +271,8 @@ export function KeralaDeliveryAuditModal({
 
     try {
       await auditTripDelivery(trip.id, {
-        unloadingPartyId: unloadingPartyId || trip.unloadingPartyId,
-        unloadingLocation,
+        unloadingPartyId: unloadingPartyId || relevantBuyers[0]?.id || trip.unloadingPartyId,
+        unloadingLocation: unloadingLocation || relevantBuyers[0]?.district || 'Kerala',
         unloadedPieces: Number(unloadedPieces || 0),
         damagedPieces: numDamaged,
         damageDeduction: numDamageDed,
@@ -256,29 +398,86 @@ export function KeralaDeliveryAuditModal({
                 </div>
 
                 <div className="space-y-2.5">
-                  <div>
-                    <label className="block text-[10.5px] font-semibold text-neutral-400 mb-1">
-                      Unloading Buyer Party *
-                    </label>
-                    <select
-                      value={unloadingPartyId}
-                      onChange={(e) => {
-                        setUnloadingPartyId(e.target.value);
-                        const matched = unloadingParties.find((p) => p.id === e.target.value);
-                        if (matched) {
-                          setUnloadingLocation(`${matched.district || 'Kerala'}`);
-                        }
-                      }}
-                      className="w-full rounded-xl border border-white/15 bg-[#121822] px-3 py-2 text-xs font-medium text-white focus:border-[#F5B82E] focus:outline-none"
-                    >
-                      <option value="">-- Choose Buyer Party --</option>
-                      {unloadingParties.map((up) => (
-                        <option key={up.id} value={up.id}>
-                          {up.name} ({up.district || 'Kerala'})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  {relevantBuyers.length === 1 ? (
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-[10.5px] font-semibold text-neutral-400">
+                          Unloading Buyer Party *
+                        </label>
+                        <span className="text-[9.5px] text-[#F5B82E] font-medium">Particular Assigned Buyer</span>
+                      </div>
+                      <div className="flex items-center justify-between rounded-xl border border-[#F5B82E]/35 bg-[#F5B82E]/[0.08] px-3.5 py-2.5">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#F5B82E]/20 text-[#F5B82E] border border-[#F5B82E]/30">
+                            <UserIcon className="h-4 w-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 truncate">
+                              <span className="text-xs font-bold text-white">{relevantBuyers[0].name}</span>
+                              <span className="rounded-md bg-[#F5B82E]/20 px-1.5 py-0.5 text-[9.5px] font-bold text-[#F5B82E]">
+                                {relevantBuyers[0].district || 'Kerala'}
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-neutral-400 truncate">
+                              Particular Trip Buyer {trip.orderId ? `• Order #${trip.orderId}` : ''}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 bg-emerald-500/15 px-2 py-1 text-[10px] font-bold text-emerald-400 shrink-0">
+                          <CheckCircle2Icon className="h-3 w-3" />
+                          Particular Buyer
+                        </span>
+                      </div>
+                      <input type="hidden" name="unloadingPartyId" value={relevantBuyers[0].id} />
+                    </div>
+                  ) : relevantBuyers.length > 1 ? (
+                    <div>
+                      <label className="block text-[10.5px] font-semibold text-neutral-400 mb-1">
+                        Unloading Buyer Party * ({relevantBuyers.length} Assigned Consignments)
+                      </label>
+                      <select
+                        value={unloadingPartyId}
+                        onChange={(e) => {
+                          setUnloadingPartyId(e.target.value);
+                          const matched = relevantBuyers.find((p) => p.id === e.target.value);
+                          if (matched) {
+                            setUnloadingLocation(`${matched.district || 'Kerala'}`);
+                          }
+                        }}
+                        className="w-full rounded-xl border border-white/15 bg-[#121822] px-3 py-2 text-xs font-medium text-white focus:border-[#F5B82E] focus:outline-none"
+                      >
+                        {relevantBuyers.map((up) => (
+                          <option key={up.id} value={up.id}>
+                            {up.name} ({up.district || 'Kerala'})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="block text-[10.5px] font-semibold text-neutral-400 mb-1">
+                        Unloading Buyer Party *
+                      </label>
+                      <select
+                        value={unloadingPartyId}
+                        onChange={(e) => {
+                          setUnloadingPartyId(e.target.value);
+                          const matched = unloadingParties.find((p) => p.id === e.target.value);
+                          if (matched) {
+                            setUnloadingLocation(`${matched.district || 'Kerala'}`);
+                          }
+                        }}
+                        className="w-full rounded-xl border border-white/15 bg-[#121822] px-3 py-2 text-xs font-medium text-white focus:border-[#F5B82E] focus:outline-none"
+                      >
+                        <option value="">-- Choose Buyer Party --</option>
+                        {unloadingParties.map((up) => (
+                          <option key={up.id} value={up.id}>
+                            {up.name} ({up.district || 'Kerala'})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
 
                   <div>
                     <label className="block text-[10.5px] font-semibold text-neutral-400 mb-1">
@@ -332,11 +531,10 @@ export function KeralaDeliveryAuditModal({
                       min="0"
                       value={damagedPieces}
                       onChange={(e) => handleDamagedPiecesChange(e.target.value)}
-                      className={`w-full rounded-xl border px-3 py-2 text-xs font-mono font-bold focus:outline-none ${
-                        numDamaged > 0
+                      className={`w-full rounded-xl border px-3 py-2 text-xs font-mono font-bold focus:outline-none ${numDamaged > 0
                           ? 'border-red-500/50 bg-red-950/30 text-red-300 focus:border-red-400'
                           : 'border-white/15 bg-[#121822] text-white focus:border-[#F5B82E]'
-                      }`}
+                        }`}
                     />
                   </div>
                 </div>
@@ -345,9 +543,8 @@ export function KeralaDeliveryAuditModal({
                 <div className="flex items-center justify-between rounded-xl border border-white/5 bg-black/35 px-3 py-1.5 text-[11px]">
                   <span className="text-neutral-400 font-medium">Transit Breakage Rate:</span>
                   <span
-                    className={`font-mono font-bold ${
-                      numDamaged > 0 ? 'text-red-400' : 'text-emerald-400'
-                    }`}
+                    className={`font-mono font-bold ${numDamaged > 0 ? 'text-red-400' : 'text-emerald-400'
+                      }`}
                   >
                     {breakagePct}% ({numDamaged === 0 ? '✓ Zero damage' : `${numDamaged} broken`})
                   </span>

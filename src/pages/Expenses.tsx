@@ -19,9 +19,14 @@ import {
   PhoneIcon,
   LayoutListIcon,
   LayoutGridIcon,
-  WeightIcon
+  WeightIcon,
+  ScanLineIcon,
+  FileTextIcon,
+  EyeIcon,
+  CameraIcon
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { PaperExpenseScannerModal } from '../components/ui/PaperExpenseScannerModal';
 
 export function Expenses() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -41,6 +46,8 @@ export function Expenses() {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [isRecordModalOpen, setIsRecordModalOpen] = useState<boolean>(false);
+  const [isScannerModalOpen, setIsScannerModalOpen] = useState<boolean>(false);
+  const [viewingReceiptUrl, setViewingReceiptUrl] = useState<string | null>(null);
 
   // Form State for Expense Recording
   const [formDescription, setFormDescription] = useState<string>('');
@@ -87,6 +94,7 @@ export function Expenses() {
       paymentMode?: string;
       paidBy: 'owner' | 'driver' | 'admin';
       status: string;
+      receiptUrl?: string;
     }> = [];
 
     trips.forEach((t) => {
@@ -129,7 +137,8 @@ export function Expenses() {
           notes: e.notes,
           paymentMode: isDriverPaid ? 'Driver Cash' : 'Company Account',
           paidBy: isDriverPaid ? 'driver' : 'owner',
-          status: e.review || 'approved'
+          status: e.review || 'approved',
+          receiptUrl: e.receiptUrl
         });
       });
 
@@ -418,6 +427,15 @@ export function Expenses() {
             <ChevronDownIcon className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-neutral-400 pointer-events-none" />
           </div>
 
+          {/* Scan Paper Slip / Handwritten Chit Button */}
+          <button
+            onClick={() => setIsScannerModalOpen(true)}
+            className="flex items-center gap-1.5 rounded-xl border border-[#F5B82E]/40 bg-[#F5B82E]/10 hover:bg-[#F5B82E]/20 active:scale-[0.98] px-3.5 py-2.5 text-xs sm:text-sm font-bold text-[#F5B82E] shadow-[0_0_15px_rgba(245,184,46,0.15)] transition-all cursor-pointer"
+          >
+            <ScanLineIcon className="h-4 w-4 text-[#F5B82E]" />
+            <span>Scan Paper Slip</span>
+          </button>
+
           {/* Record Expense Solid Gold Button */}
           <button
             onClick={openModal}
@@ -668,94 +686,211 @@ export function Expenses() {
       </div>
 
       {/* 5. TABLE / EXPENSES DATA VIEW */}
-      <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0A0E14]/80 backdrop-blur-xl shadow-xl">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs border-collapse">
-            <thead>
-              <tr className="border-b border-white/[0.06] bg-[#0E131A]/90 text-[11px] font-semibold text-neutral-400">
-                <th className="py-3.5 px-5">Description</th>
-                <th className="py-3.5 px-5">Category</th>
-                <th className="py-3.5 px-5">Trip Code</th>
-                <th className="py-3.5 px-5">Paid By</th>
-                <th className="py-3.5 px-5 text-right">Amount (₹)</th>
-                <th className="py-3.5 px-5 text-center">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-white/[0.04]">
-              {filteredList.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="py-16 px-4 text-center">
-                    <div className="flex flex-col items-center justify-center">
-                      <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[#F5B82E]/30 bg-[#F5B82E]/10 text-[#F5B82E] shadow-[0_0_20px_rgba(245,184,46,0.15)] mb-3">
-                        <TruckIcon className="h-7 w-7" />
-                      </div>
-                      <p className="text-sm font-bold text-white">No expenses recorded yet</p>
-                      <button
-                        onClick={openModal}
-                        className="mt-3 flex items-center gap-1.5 rounded-xl border border-[#F5B82E]/40 px-4 py-2 text-xs font-bold text-[#F5B82E] hover:bg-[#F5B82E]/10 transition-colors cursor-pointer"
-                      >
-                        <PlusIcon className="h-3.5 w-3.5" />
-                        <span>Record Expense</span>
-                      </button>
-                    </div>
-                  </td>
+      {viewMode === 'list' ? (
+        <div className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0A0E14]/80 backdrop-blur-xl shadow-xl">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="border-b border-white/[0.06] bg-[#0E131A]/90 text-[11px] font-semibold text-neutral-400">
+                  <th className="py-3.5 px-5">Description</th>
+                  <th className="py-3.5 px-5">Category</th>
+                  <th className="py-3.5 px-5">Trip Code</th>
+                  <th className="py-3.5 px-5">Paid By</th>
+                  <th className="py-3.5 px-5 text-right">Amount (₹)</th>
+                  <th className="py-3.5 px-5 text-center">Status</th>
                 </tr>
-              ) : (
-                filteredList.map((item, i) => (
-                  <tr key={i} className="hover:bg-white/[0.02] transition-colors group">
-                    <td className="py-3.5 px-5">
-                      <p className="font-semibold text-white text-xs sm:text-sm">{item.label}</p>
-                      {item.notes && (
-                        <p className="text-[10px] text-neutral-400 mt-0.5">{item.notes}</p>
-                      )}
-                    </td>
-                    <td className="py-3.5 px-5">
-                      <span
-                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
-                          item.category === 'fuel'
-                            ? 'bg-[#F5B82E]/15 text-[#F5B82E] border border-[#F5B82E]/30'
-                            : item.category === 'toll'
-                            ? 'bg-blue-500/15 text-blue-400 border border-blue-500/30'
-                            : item.category === 'quarry_payment'
-                            ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
-                            : item.category === 'hamali'
-                            ? 'bg-orange-500/15 text-orange-400 border border-orange-500/30'
-                            : item.category === 'maintenance'
-                            ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                            : 'bg-white/10 text-neutral-300 border border-white/20'
-                        }`}
-                      >
-                        {item.category.replace('_', ' ')}
-                      </span>
-                    </td>
-                    <td className="py-3.5 px-5">
-                      <Link
-                        to={`/trips/${item.tripId}`}
-                        className="font-mono font-bold text-[#F5B82E] hover:underline"
-                      >
-                        #{item.tripCode}
-                      </Link>
-                    </td>
-                    <td className="py-3.5 px-5">
-                      <span className="text-neutral-300 text-xs font-medium">
-                        {item.paidBy === 'driver' ? 'Driver Cash' : 'Owner Fastag / Bank'}
-                      </span>
-                    </td>
-                    <td className="py-3.5 px-5 text-right font-mono font-bold text-white text-sm">
-                      {formatINR(item.amount)}
-                    </td>
-                    <td className="py-3.5 px-5 text-center">
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300">
-                        <CheckCircle2Icon className="h-3 w-3" /> Logged
-                      </span>
+              </thead>
+              <tbody className="divide-y divide-white/[0.04]">
+                {filteredList.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-16 px-4 text-center">
+                      <div className="flex flex-col items-center justify-center">
+                        <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-[#F5B82E]/30 bg-[#F5B82E]/10 text-[#F5B82E] shadow-[0_0_20px_rgba(245,184,46,0.15)] mb-3">
+                          <TruckIcon className="h-7 w-7" />
+                        </div>
+                        <p className="text-sm font-bold text-white">No expenses recorded yet</p>
+                        <div className="mt-3 flex items-center gap-2">
+                          <button
+                            onClick={() => setIsScannerModalOpen(true)}
+                            className="flex items-center gap-1.5 rounded-xl border border-[#F5B82E]/40 bg-[#F5B82E]/10 px-4 py-2 text-xs font-bold text-[#F5B82E] hover:bg-[#F5B82E]/20 transition-colors cursor-pointer"
+                          >
+                            <ScanLineIcon className="h-3.5 w-3.5" />
+                            <span>Scan Paper Slip</span>
+                          </button>
+                          <button
+                            onClick={openModal}
+                            className="flex items-center gap-1.5 rounded-xl border border-white/20 px-4 py-2 text-xs font-bold text-white hover:bg-white/10 transition-colors cursor-pointer"
+                          >
+                            <PlusIcon className="h-3.5 w-3.5" />
+                            <span>Manual Entry</span>
+                          </button>
+                        </div>
+                      </div>
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : (
+                  filteredList.map((item, i) => (
+                    <tr key={i} className="hover:bg-white/[0.02] transition-colors group">
+                      <td className="py-3.5 px-5">
+                        <div className="flex items-center gap-2.5 flex-wrap">
+                          <div>
+                            <p className="font-semibold text-white text-xs sm:text-sm">{item.label}</p>
+                            {item.notes && (
+                              <p className="text-[10px] text-neutral-400 mt-0.5">{item.notes}</p>
+                            )}
+                          </div>
+                          {item.receiptUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setViewingReceiptUrl(item.receiptUrl!)}
+                              className="inline-flex items-center gap-1 rounded-md bg-[#F5B82E]/15 border border-[#F5B82E]/30 px-2 py-0.5 text-[10px] font-bold text-[#F5B82E] hover:bg-[#F5B82E]/25 transition-colors cursor-pointer shrink-0"
+                              title="Click to view driver handwritten paper slip proof"
+                            >
+                              <FileTextIcon className="h-3 w-3" />
+                              <span>Paper Slip</span>
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-5">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                            item.category === 'fuel'
+                              ? 'bg-[#F5B82E]/15 text-[#F5B82E] border border-[#F5B82E]/30'
+                              : item.category === 'toll'
+                              ? 'bg-blue-500/15 text-blue-400 border border-blue-500/30'
+                              : item.category === 'quarry_payment'
+                              ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
+                              : item.category === 'hamali'
+                              ? 'bg-orange-500/15 text-orange-400 border border-orange-500/30'
+                              : item.category === 'maintenance'
+                              ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                              : 'bg-white/10 text-neutral-300 border border-white/20'
+                          }`}
+                        >
+                          {item.category.replace('_', ' ')}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-5">
+                        <Link
+                          to={`/trips/${item.tripId}`}
+                          className="font-mono font-bold text-[#F5B82E] hover:underline"
+                        >
+                          #{item.tripCode}
+                        </Link>
+                      </td>
+                      <td className="py-3.5 px-5">
+                        <span className="text-neutral-300 text-xs font-medium">
+                          {item.paidBy === 'driver' ? 'Driver Cash' : 'Owner Fastag / Bank'}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-5 text-right font-mono font-bold text-white text-sm">
+                        {formatINR(item.amount)}
+                      </td>
+                      <td className="py-3.5 px-5 text-center">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                          <CheckCircle2Icon className="h-3 w-3" /> Logged
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      ) : (
+        /* GRID VIEW MODE */
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+          {filteredList.length === 0 ? (
+            <div className="col-span-full py-16 text-center rounded-2xl border border-white/[0.08] bg-[#0A0E14]/80 p-8">
+              <TruckIcon className="h-10 w-10 mx-auto text-[#F5B82E] opacity-50 mb-2" />
+              <p className="text-sm font-bold text-white">No expenses recorded yet</p>
+              <div className="mt-3 flex items-center justify-center gap-2">
+                <button
+                  onClick={() => setIsScannerModalOpen(true)}
+                  className="flex items-center gap-1.5 rounded-xl border border-[#F5B82E]/40 bg-[#F5B82E]/10 px-4 py-2 text-xs font-bold text-[#F5B82E] hover:bg-[#F5B82E]/20 transition-colors cursor-pointer"
+                >
+                  <ScanLineIcon className="h-3.5 w-3.5" />
+                  <span>Scan Paper Slip</span>
+                </button>
+                <button
+                  onClick={openModal}
+                  className="flex items-center gap-1.5 rounded-xl border border-white/20 px-4 py-2 text-xs font-bold text-white hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <PlusIcon className="h-3.5 w-3.5" />
+                  <span>Manual Entry</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            filteredList.map((item, i) => (
+              <div
+                key={i}
+                className="rounded-2xl border border-white/[0.08] bg-[#0A0E14]/90 p-4 backdrop-blur-xl shadow-lg flex flex-col justify-between gap-3 hover:border-white/20 transition-colors"
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                        item.category === 'fuel'
+                          ? 'bg-[#F5B82E]/15 text-[#F5B82E] border border-[#F5B82E]/30'
+                          : item.category === 'toll'
+                          ? 'bg-blue-500/15 text-blue-400 border border-blue-500/30'
+                          : item.category === 'quarry_payment'
+                          ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
+                          : item.category === 'hamali'
+                          ? 'bg-orange-500/15 text-orange-400 border border-orange-500/30'
+                          : item.category === 'maintenance'
+                          ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                          : 'bg-white/10 text-neutral-300 border border-white/20'
+                      }`}
+                    >
+                      {item.category.replace('_', ' ')}
+                    </span>
+
+                    <span className="text-[11px] font-bold font-mono text-white">
+                      {formatINR(item.amount)}
+                    </span>
+                  </div>
+
+                  <div>
+                    <h4 className="text-sm font-bold text-white leading-snug">{item.label}</h4>
+                    {item.notes && (
+                      <p className="text-[11px] text-neutral-400 mt-1 line-clamp-2">{item.notes}</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-2">
+                    <Link
+                      to={`/trips/${item.tripId}`}
+                      className="font-mono font-bold text-[#F5B82E] hover:underline text-[11px]"
+                    >
+                      #{item.tripCode}
+                    </Link>
+                    <span className="text-[10px] text-neutral-400">
+                      &bull; {item.paidBy === 'driver' ? 'Driver Cash' : 'Owner'}
+                    </span>
+                  </div>
+
+                  {item.receiptUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setViewingReceiptUrl(item.receiptUrl!)}
+                      className="inline-flex items-center gap-1 rounded-md bg-[#F5B82E]/15 border border-[#F5B82E]/30 px-2 py-0.5 text-[10px] font-bold text-[#F5B82E] hover:bg-[#F5B82E]/25 transition-colors cursor-pointer"
+                    >
+                      <EyeIcon className="h-3 w-3" />
+                      <span>View Paper Slip</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
 
       {/* RECORD EXPENSE FROSTED MODAL */}
       <AnimatePresence>
@@ -918,6 +1053,55 @@ export function Expenses() {
           </div>
         )}
       </AnimatePresence>
+
+      {/* PAPER EXPENSE SCANNER / UPLOADER MODAL */}
+      <PaperExpenseScannerModal
+        isOpen={isScannerModalOpen}
+        onClose={() => setIsScannerModalOpen(false)}
+        initialLorryPlate={selectedLorryPlate}
+        initialTripId={activeFleetTrip?.id}
+      />
+
+      {/* SCANNED HANDWRITTEN PAPER RECEIPT LIGHTBOX */}
+      {viewingReceiptUrl && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm">
+          <div className="relative max-w-2xl w-full rounded-3xl border border-white/[0.14] bg-[#0E141C] p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
+              <div className="flex items-center gap-2 text-[#F5B82E] font-bold text-sm">
+                <FileTextIcon className="h-4 w-4" /> Driver Uploaded Handwritten Paper Proof
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingReceiptUrl(null)}
+                className="rounded-xl p-1.5 text-neutral-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                <XIcon className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-center bg-black/60 rounded-2xl p-2 max-h-[70vh] overflow-auto">
+              <img
+                src={viewingReceiptUrl}
+                alt="Driver handwritten paper chit proof"
+                className="max-h-[65vh] w-auto rounded-xl object-contain shadow-lg"
+              />
+            </div>
+
+            <div className="flex items-center justify-between pt-1">
+              <span className="text-xs text-neutral-400">
+                Audit verified line items against driver handwritten receipt slip.
+              </span>
+              <button
+                type="button"
+                onClick={() => setViewingReceiptUrl(null)}
+                className="rounded-xl bg-white/[0.08] hover:bg-white/[0.15] px-5 py-2 text-xs font-semibold text-white transition-colors cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

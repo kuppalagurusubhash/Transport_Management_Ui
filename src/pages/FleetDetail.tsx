@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeftIcon, Filter, Calendar, X, ChevronLeft, ChevronRight } from 'lucide-react';
+import { ArrowLeftIcon, Filter, Calendar, X, ChevronLeft, ChevronRight, ShieldCheckIcon } from 'lucide-react';
 import { formatINR } from '../utils/helpers';
 import { type Trip } from '../data/types';
 import { PageHeader } from '../components/layout/PageHeader';
@@ -63,7 +63,7 @@ export function FleetDetail() {
   };
 
   const driver = drivers.find((d) => d.id === lorry.driverId);
-  const lorryTrips = trips.filter((t) => t.lorryId === lorry.id);
+  const lorryTrips = trips.filter((t) => t.lorryId === lorry.id || t.lorryId === lorry.plate);
   const maintenance = lorryTrips.flatMap((t) =>
     t.expenses
       .filter((e) => /repair|tyre|service|maintenance/i.test(e.label))
@@ -80,6 +80,63 @@ export function FleetDetail() {
   const totalExpenses = lorryTrips.reduce((sum, t) => 
     sum + (t.expenses || []).reduce((eSum, e) => eSum + e.amount, 0), 0
   );
+
+  // Owner Cash Audit metrics for this lorry
+  const ownerCashAudit = useMemo(() => {
+    let driverCashHandedToOwner = 0;
+    let phonePeToOwner = 0;
+    let driverCashCollected = 0;
+    let driverCashSpent = 0;
+    let ownerDirectExpenses = 0;
+
+    lorryTrips.forEach((t) => {
+      // 1. Physical cash handed over by driver to owner
+      const handed = Number(
+        t.driverCashHandoverToOwner ??
+        t.finalAudit?.driverCashHandedToOwner ??
+        (t.driverSettlementType === 'handed_over' || t.finalAudit?.driverSettlementType === 'handed_over'
+          ? (t.finalAudit?.driverNetInHand ?? t.partyToDriverCash ?? 0)
+          : 0)
+      );
+      driverCashHandedToOwner += handed;
+
+      // 2. Direct online PhonePe/UPI collections from Kerala buyer to owner account
+      phonePeToOwner += Number(t.partyToOwnerPhonePe || 0);
+
+      // 3. Driver collections & disbursements
+      driverCashCollected += Number(t.partyToDriverCash || 0);
+
+      const spentExp = (t.expenses || []).reduce((sum, e) => {
+        if ((e as any).paidBy === 'driver' || (e as any).paid_by === 'driver') return sum + (Number(e.amount) || 0);
+        if ((e as any).paidBy === 'owner' || (e as any).paid_by === 'owner') ownerDirectExpenses += (Number(e.amount) || 0);
+        return sum;
+      }, 0);
+      const spentQuarry = (t.loadingPartyPayments || []).reduce((sum, lp) => {
+        if (lp.paidBy === 'driver') return sum + (Number(lp.amountPaid) || 0);
+        return sum;
+      }, 0);
+      const spentHamali = (t.workerPayments || []).reduce((sum, wp: any) => {
+        if (wp.paidBy === 'driver') return sum + (Number(wp.amount) || 0);
+        return sum;
+      }, 0);
+
+      driverCashSpent += spentExp + spentQuarry + spentHamali;
+    });
+
+    const totalOwnerCashTaken = driverCashHandedToOwner + phonePeToOwner;
+    const netOwnerCashRetained = totalOwnerCashTaken - ownerDirectExpenses;
+
+    return {
+      driverCashHandedToOwner,
+      phonePeToOwner,
+      totalOwnerCashTaken,
+      driverCashCollected,
+      driverCashSpent,
+      ownerDirectExpenses,
+      netOwnerCashRetained,
+      auditedTripsCount: lorryTrips.filter((t) => t.status === 'completed' || !!t.finalAudit).length
+    };
+  }, [lorryTrips]);
 
   // Filtered trips for this lorry
   const filteredLorryTrips = lorryTrips.filter((t) => {
@@ -148,7 +205,7 @@ export function FleetDetail() {
         </Link>
 
         {/* Financial Summary Cards */}
-        <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Card className="p-4 bg-ink-950 border border-ink-800">
             <div className="flex items-center justify-between">
               <span className="text-[10px] uppercase tracking-wider text-neutral-500 font-semibold">Total Earned</span>
@@ -180,6 +237,22 @@ export function FleetDetail() {
               {formatINR(totalExpenses)}
             </p>
             <p className="text-[10px] text-neutral-600 mt-1">Wages, fuel, and maintenance costs</p>
+          </Card>
+
+          <Card className="p-4 bg-ink-950 border border-gold/40 shadow-[0_0_20px_rgba(245,184,46,0.08)]">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] uppercase tracking-wider text-gold font-bold">Owner Cash Taken</span>
+              <span className="inline-flex items-center gap-1 rounded bg-gold/15 px-1.5 py-0.5 text-[9px] font-bold text-gold">
+                Audited
+              </span>
+            </div>
+            <p className="mt-2 text-2xl font-black text-white font-mono">
+              {formatINR(ownerCashAudit.totalOwnerCashTaken)}
+            </p>
+            <div className="mt-1 flex items-center justify-between text-[10px] text-neutral-400">
+              <span>Handed: <strong className="text-emerald-400">{formatINR(ownerCashAudit.driverCashHandedToOwner)}</strong></span>
+              <span>PhonePe: <strong className="text-blue-400">{formatINR(ownerCashAudit.phonePeToOwner)}</strong></span>
+            </div>
           </Card>
         </div>
 
@@ -355,6 +428,128 @@ export function FleetDetail() {
               }
             </Card>
           </div>
+        </div>
+
+        {/* OWNER CASH AUDIT & SETTLEMENT LEDGER */}
+        <div className="mt-8">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+            <div className="flex items-center gap-2">
+              <ShieldCheckIcon className="h-4 w-4 text-gold" />
+              <SectionLabel>Owner Cash Audit &amp; Settlement Ledger</SectionLabel>
+              <span className="text-xs text-neutral-500">
+                ({lorryTrips.length} trip{lorryTrips.length !== 1 ? 's' : ''} for {lorry.plate})
+              </span>
+            </div>
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-neutral-400">Total Cash Taken by Owner:</span>
+              <strong className="font-mono text-gold font-bold text-sm">{formatINR(ownerCashAudit.totalOwnerCashTaken)}</strong>
+            </div>
+          </div>
+
+          <Card className="overflow-hidden border border-ink-800 bg-ink-950">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-ink-800 bg-ink-900/60 text-[10.5px] uppercase font-bold text-neutral-400">
+                    <th className="py-2.5 px-3">Trip</th>
+                    <th className="py-2.5 px-3">Date</th>
+                    <th className="py-2.5 px-3">Driver</th>
+                    <th className="py-2.5 px-3 text-right">Site Cash Coll.</th>
+                    <th className="py-2.5 px-3 text-right">Driver Spent</th>
+                    <th className="py-2.5 px-3 text-right text-emerald-400">Cash to Owner</th>
+                    <th className="py-2.5 px-3 text-right text-blue-400">PhonePe to Owner</th>
+                    <th className="py-2.5 px-3 text-right text-gold font-bold">Total Owner Taken</th>
+                    <th className="py-2.5 px-3 text-center">Settlement Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-ink-800/80">
+                  {lorryTrips.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="py-6 text-center text-neutral-500">
+                        No trips recorded for this fleet lorry yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    lorryTrips.map((t) => {
+                      const d = drivers.find((drv) => drv.id === t.driverId);
+                      const handed = Number(
+                        t.driverCashHandoverToOwner ??
+                        t.finalAudit?.driverCashHandedToOwner ??
+                        (t.driverSettlementType === 'handed_over' || t.finalAudit?.driverSettlementType === 'handed_over'
+                          ? (t.finalAudit?.driverNetInHand ?? t.partyToDriverCash ?? 0)
+                          : 0)
+                      );
+                      const phonePe = Number(t.partyToOwnerPhonePe || 0);
+                      const totalTaken = handed + phonePe;
+                      const collected = Number(t.partyToDriverCash || 0);
+                      
+                      const spentExp = (t.expenses || []).reduce((sum, e) => {
+                        if ((e as any).paidBy === 'driver' || (e as any).paid_by === 'driver') return sum + (Number(e.amount) || 0);
+                        return sum;
+                      }, 0);
+                      const spentQuarry = (t.loadingPartyPayments || []).reduce((sum, lp) => {
+                        if (lp.paidBy === 'driver') return sum + (Number(lp.amountPaid) || 0);
+                        return sum;
+                      }, 0);
+                      const spentHamali = (t.workerPayments || []).reduce((sum, wp: any) => {
+                        if (wp.paidBy === 'driver') return sum + (Number(wp.amount) || 0);
+                        return sum;
+                      }, 0);
+                      const totalDriverSpent = spentExp + spentQuarry + spentHamali;
+
+                      const settlementType = t.driverSettlementType || t.finalAudit?.driverSettlementType || (handed > 0 ? 'handed_over' : 'carry_forward');
+
+                      return (
+                        <tr key={t.id} className="hover:bg-ink-900/40 transition-colors">
+                          <td className="py-3 px-3">
+                            <Link to={`/trips/${t.id}`} className="font-mono font-bold text-gold hover:underline">
+                              {t.code}
+                            </Link>
+                          </td>
+                          <td className="py-3 px-3 text-neutral-300 font-mono text-[11px] whitespace-nowrap">
+                            {t.date}
+                          </td>
+                          <td className="py-3 px-3 text-white font-medium">
+                            {d?.name || t.driverId || 'Assigned Driver'}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono text-neutral-300">
+                            {formatINR(collected)}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono text-neutral-400">
+                            {formatINR(totalDriverSpent)}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono font-bold text-emerald-400">
+                            {formatINR(handed)}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono font-bold text-blue-400">
+                            {formatINR(phonePe)}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono font-black text-gold">
+                            {formatINR(totalTaken)}
+                          </td>
+                          <td className="py-3 px-3 text-center whitespace-nowrap">
+                            {settlementType === 'handed_over' ? (
+                              <span className="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-bold text-emerald-400">
+                                ✓ Handed to Owner
+                              </span>
+                            ) : settlementType === 'partial_handover' ? (
+                              <span className="rounded-full bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                                ✂ Partial Handover
+                              </span>
+                            ) : (
+                              <span className="rounded-full bg-blue-500/15 border border-blue-500/30 px-2 py-0.5 text-[10px] font-bold text-blue-300">
+                                ↻ Carried Forward
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
         </div>
       </div>
 
